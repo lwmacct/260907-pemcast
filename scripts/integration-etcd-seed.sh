@@ -157,9 +157,9 @@ __main() {
 		__make_leaf "${_name}"
 		__pack "${_name}"
 	done
-	_generation_a="$(jq -er .generation "${_work_dir}/pack-a/metadata.json")"
-	_generation_b="$(jq -er .generation "${_work_dir}/pack-b/metadata.json")"
-	_generation_rescue="$(jq -er .generation "${_work_dir}/pack-rescue/metadata.json")"
+	_generation_a="$(jq -er .generation "${_work_dir}/pack-a/pack.json")"
+	_generation_b="$(jq -er .generation "${_work_dir}/pack-b/pack.json")"
+	_generation_rescue="$(jq -er .generation "${_work_dir}/pack-rescue/pack.json")"
 
 	__write_agent_config "https://integration-invalid:2379"
 

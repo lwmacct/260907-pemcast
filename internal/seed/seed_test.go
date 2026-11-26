@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestApplySeedsAndReusesSameGeneration(t *testing.T) {
 	seeded, err := Apply(Options{Target: target, Pack: result, Prefix: "/pemcast", Now: time.Now()}, deploy.New())
 	require.NoError(t, err)
 	require.True(t, seeded.Changed)
-	require.Equal(t, result.Metadata.Generation, seeded.Generation)
+	require.Equal(t, result.Pack.Generation, seeded.Generation)
 	require.FileExists(t, filepath.Join(root, "current", "fullchain.pem"))
 	require.NoFileExists(t, filepath.Join(root, "state", target.ID+".json"))
 
@@ -56,8 +57,10 @@ func TestApplyRequiresForceForDifferentGeneration(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, forced.Changed)
-	require.Equal(t, second.Metadata.Generation, forced.Generation)
-	require.DirExists(t, filepath.Join(root, ".pemcast", "releases", "sha256-"+first.Metadata.BundleSHA256))
+	require.Equal(t, second.Pack.Generation, forced.Generation)
+	require.DirExists(t, filepath.Join(
+		root, ".pemcast", "releases", "sha256-"+strings.TrimPrefix(first.Pack.Generation, "sha256-"),
+	))
 }
 
 func TestApplySeedsTrustBundle(t *testing.T) {

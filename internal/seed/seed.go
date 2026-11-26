@@ -44,23 +44,23 @@ func Material(options Options) (*bundle.Material, error) {
 	if err != nil {
 		return nil, fmt.Errorf("validate etcd prefix: %w", err)
 	}
-	metadata := options.Pack.Metadata
-	if metadata.EtcdPrefix != keys.Prefix() {
+	packManifest := options.Pack.Pack
+	if packManifest.EtcdPrefix != keys.Prefix() {
 		return nil, fmt.Errorf(
 			"pack etcd prefix %q does not match configured prefix %q",
-			metadata.EtcdPrefix, keys.Prefix(),
+			packManifest.EtcdPrefix, keys.Prefix(),
 		)
 	}
-	if metadata.TargetID != options.Target.ID {
+	if packManifest.TargetID != options.Target.ID {
 		return nil, fmt.Errorf(
 			"pack target %q does not match requested target %q",
-			metadata.TargetID, options.Target.ID,
+			packManifest.TargetID, options.Target.ID,
 		)
 	}
-	if metadata.Type != options.Target.Type {
+	if packManifest.Type != options.Target.Type {
 		return nil, fmt.Errorf(
 			"pack type %q does not match requested target type %q",
-			metadata.Type, options.Target.Type,
+			packManifest.Type, options.Target.Type,
 		)
 	}
 
@@ -68,15 +68,12 @@ func Material(options Options) (*bundle.Material, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode pack bundle: %w", err)
 	}
-	if digest != metadata.BundleSHA256 {
-		return nil, fmt.Errorf("pack bundle digest does not match decoded bundle")
-	}
 	certificates, leaf, err := manifest.ValidateFiles(files)
 	if err != nil {
 		return nil, fmt.Errorf("validate target certificate material: %w", err)
 	}
 	material := &bundle.Material{
-		TargetID: options.Target.ID, Generation: metadata.Generation,
+		TargetID: options.Target.ID, Generation: packManifest.Generation,
 		Manifest: manifest, Files: files, Digest: digest,
 		Certificates: certificates, Leaf: leaf,
 	}

@@ -217,7 +217,9 @@ func packDigest(t *testing.T, packDir string) string {
 
 	result, err := pack.Read(packDir)
 	require.NoError(t, err)
-	return result.Metadata.BundleSHA256
+	_, _, digest, err := bundle.Decode(result.Bundle)
+	require.NoError(t, err)
+	return digest
 }
 
 func writeKeyPair(t *testing.T, commonName string, lifetime time.Duration) (string, string) {

@@ -42,7 +42,7 @@ go test ./internal/config
 - reconcile: 覆盖 changed/unchanged digest, dry-run, pending hook retry, validity 边界, hook previous-generation/changed-files, concurrency, snapshot 缺失 target 和两种 delete policy. 保持 consumer-side 接口便于 fake 注入.
 - deployment: 保持排序 flock, staging, fsync, rename, content-addressed release, release 完整性校验, 原子 relative symlink 切换, active-release 保留和最近 3 个非 active release 保留.
 - hook: 保持直接执行, 最小环境, event schema, process group 超时, 输出限额和严格 JSON; hook timeout 默认 30s 且配置 path 时必须为正数, hook 失败使用进程内 pending 状态与独立退避, 不写 state 文件.
-- pack: 保持本地 key pair 校验, content-addressed generation, deterministic canonical bundle, 安全输出目录, metadata 不暴露私钥, 严格 pack 读取与写前校验, 以及可由 bundle 重建且与 bundle 一致的 etcdctl stage transaction.
+- pack: 保持本地 key pair 校验, content-addressed generation, deterministic canonical bundle, 安全输出目录, 两文件 `bundle.json` + `pack.json`, pack manifest 不暴露私钥, 严格 pack 读取与写前校验, 以及手动 etcdctl helper 从 bundle 重算 generation.
 - publisher: 保持 `publish --pack-dir` 的独立 pack 校验, prefix/keyspace 校验, immutable bundle staging, existing bundle exact match 和 active pointer value+ModRevision CAS. etcd transaction success 是唯一提交判定, 不做会被后续合法发布干扰的 post-CAS read-back. 手动 etcdctl helper 只作为 repo-deployment skill 的 fallback, 不进入产品镜像.
 - upgrade: 保持 canonical v5 active-only 迁移, historical v5 digest 校验, 显式 type map, v6 semantic 重建, immutable staging, source v5 pointer value+ModRevision 参与 destination CAS, postverify 后才可精确删除 `/v5/`, 且 dry-run 零写入. 旧协议 decoder 放在 `internal/upgrade/legacy`, 不进入 v6 runtime 包; 每个发布二进制只包含上一个版本到当前版本的迁移实现.
 - prune: 保持显式 lifecycle 命令, 不使用 etcd lease. dry-run 零写入; active 和 trust 永不自动删除; identity 取证书链最早 NotAfter 加 retention; 删除必须使用 exact bundle key 并确认 active pointer value+ModRevision 未变化; malformed bundle 失败而不是跳过.

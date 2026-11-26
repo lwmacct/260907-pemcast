@@ -12,7 +12,7 @@ generation 由 bundle 内容计算, 操作者不手工命名. 单 key JSON 将�
 ```mermaid
 flowchart TD
     material["tls-server / tls-client / trust 材料"] --> pack["pemcast tools pack"]
-    pack --> artifacts["bundle.json + metadata.json"]
+    pack --> artifacts["bundle.json + pack.json"]
     artifacts --> publish["pemcast publish"]
     publish --> validate["独立重算 hash, digest, generation 与证书语义"]
     validate --> stage["bundle absent 则 immutable stage"]
@@ -43,21 +43,19 @@ pemcast tools pack \
 3. 计算每个文件 SHA-256 和包含 type/role 的 whole-bundle digest.
 4. 推导 `sha256-<digest>` generation.
 5. 生成 canonical deterministic `bundle.json`.
-6. 生成不含私钥内容的 `metadata.json`, 包含 encoded bundle SHA-256.
-7. 生成手动 etcdctl 方法使用的 `stage.txn`.
+6. 生成最小 `pack.json` (`pemcast-pack/v1`), 只包含 schema, etcd prefix, target ID, type 和 generation.
 
 输出目录结构:
 
 ```text
 /secure/tmp/nginx-pack/
 ├── bundle.json
-├── metadata.json
-└── stage.txn
+└── pack.json
 ```
 
-输出目录必须不存在. `tls-server` 与 `tls-client` 的 `bundle.json` 和 `stage.txn` 包含私钥, 权限为 0600; 整个 pack 目录应保存在受限存储中并在使用后清理.
+输出目录必须不存在. `tls-server` 与 `tls-client` 的 `bundle.json` 包含私钥, 权限为 0600; 整个 pack 目录应保存在受限存储中并在使用后清理.
 
-`pemcast tools pack` 会在写盘前完整校验 pack. `stage.txn` 缺失时可由 bundle 与 bundle key 重建; 非空但与 bundle 不一致时拒绝写入.
+`pemcast tools pack` 会在写盘前完整校验 pack. `pack.json` 只保存无法从 bundle 推导的发布位置和人可读身份字段; file hash, role, active key 和 bundle key 都从 `bundle.json` 推导.
 
 `tls-client` 使用相同的 `--certificate` 和 `--private-key` 输入, 但会按 clientAuth 用途校验. `trust` 使用 `--ca ca-bundle.pem`, 只分发 CA trust bundle, 不包含私钥:
 
@@ -92,17 +90,15 @@ pemcast --config /etc/pemcast/publish.yaml publish \
 
 `publish` 会:
 
-1. 严格解析 `metadata.json`, 拒绝 unknown member.
-2. 校验 encoded bundle SHA-256 与 encoded size.
-3. 严格解码 bundle, 重算每个文件 hash, whole digest 和 generation.
-4. 校验与 type 匹配的证书语义.
-5. 校验 metadata prefix, target, active key 和 bundle key.
-6. 拒绝 pack prefix 与选中 `agent.etcds[].prefix` 不一致.
-7. Stage immutable bundle; 同 generation 已存在时要求 bytes 完全相同.
-8. 捕获 active value 与 ModRevision.
-9. active 已等于目标 generation 时返回 no-op.
-10. 首次发布用 `create(active) = 0` CAS; 更新用 active value + ModRevision CAS.
-11. etcd transaction success 即表示本次 CAS commit 成功.
+1. 严格解析 `pack.json`, 拒绝 unknown member.
+2. 严格解码 `bundle.json`, 重算每个文件 hash, whole digest, generation 和证书语义.
+3. 校验 `pack.json` 的 type 和 generation 与 bundle 一致.
+4. 拒绝 pack prefix 与选中 `agent.etcds[].prefix` 不一致.
+5. Stage immutable bundle; 同 generation 已存在时要求 bytes 完全相同.
+6. 捕获 active value 与 ModRevision.
+7. active 已等于目标 generation 时返回 no-op.
+8. 首次发布用 `create(active) = 0` CAS; 更新用 active value + ModRevision CAS.
+9. etcd transaction success 即表示本次 CAS commit 成功.
 
 bundle stage 可能留下未被引用的孤儿 bundle. 这是允许的中间状态; active pointer CAS 是唯一发布 commit point. 并发冲突时命令失败退出, 重新执行同一 pack 是安全操作. 若本次 CAS 成功后另一个合法发布立即覆盖 active pointer, 本次命令仍返回 published.
 
@@ -169,10 +165,10 @@ bash .agents/skills/repo-deployment/scripts/publish-v6.sh \
 要求:
 
 - etcdctl 3.7+.
-- jq, base64, cmp 和 sha256sum.
+- jq, base64, cmp, sha256sum 和 openssl.
 - TLS 参数复用 `ETCDCTL_CACERT`, `ETCDCTL_CERT` 和 `ETCDCTL_KEY`.
 
-helper 会从 `bundle.json` 重新生成 stage transaction, 并与 `stage.txn` 逐字节比对; bundle key 已存在时也要求远端 bytes 与本地 `bundle.json` 完全相同. 它维护与 `pemcast publish` 相同的 v6 invariant, 但不是产品镜像的一部分, 也不是 CI 默认路径.
+helper 读取 `pack.json` + `bundle.json`, 重算 semantic digest 和 generation, 再执行 stage + pointer CAS; bundle key 已存在时要求远端 bytes 与本地 `bundle.json` 完全相同. 它维护与 `pemcast publish` 相同的 v6 invariant, 但不是产品镜像的一部分, 也不是 CI 默认路径.
 
 ## 发布后验证
 

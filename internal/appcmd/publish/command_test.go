@@ -21,7 +21,7 @@ import (
 
 func TestPublishCommandRejectsMissingPack(t *testing.T) {
 	err := runCommand(t, filepath.Join(t.TempDir(), "missing-pack"), "")
-	require.ErrorContains(t, err, "read pack metadata")
+	require.ErrorContains(t, err, "read pack manifest")
 }
 
 func TestPublishCommandRequiresEtcdName(t *testing.T) {

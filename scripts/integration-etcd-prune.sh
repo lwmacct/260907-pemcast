@@ -96,12 +96,21 @@ __pack_identity() {
 
 __generation() {
 	_directory="$1"
-	jq -er .generation "${_directory}/metadata.json"
+	jq -er .generation "${_directory}/pack.json"
 }
 
 __stage_pack() {
 	_directory="$1"
-	etcdctl txn <"${_directory}/stage.txn" >/dev/null
+	_prefix="$(jq -er '.["etcd-prefix"]' "${_directory}/pack.json")"
+	_target="$(jq -er '.["target-id"]' "${_directory}/pack.json")"
+	_generation="$(jq -er .generation "${_directory}/pack.json")"
+	_bundle_key="${_prefix%/}/v6/bundles/${_target}/${_generation}"
+	_bundle_key_json="$(jq -Rn --arg value "${_bundle_key}" '$value | @json')"
+	_bundle_value_json="$(jq -Rs . "${_directory}/bundle.json")"
+	printf 'create(%s) = "0"\n\nput %s %s\n\n\n' \
+		"${_bundle_key_json}" \
+		"${_bundle_key_json}" \
+		"${_bundle_value_json}" | etcdctl txn >/dev/null
 }
 
 __key_count() {

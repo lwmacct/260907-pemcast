@@ -35,13 +35,13 @@ func TestPackCommandCreatesPrivateArtifacts(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	for _, name := range []string{"bundle.json", "metadata.json", "stage.txn"} {
+	for _, name := range []string{"bundle.json", "pack.json"} {
 		info, err := os.Stat(filepath.Join(outputDir, name))
 		require.NoError(t, err)
 		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
-	metadata := readFile(t, filepath.Join(outputDir, "metadata.json"))
-	require.NotContains(t, string(metadata), `"data"`)
+	manifest := readFile(t, filepath.Join(outputDir, "pack.json"))
+	require.NotContains(t, string(manifest), `"data"`)
 	require.FileExists(t, filepath.Join(outputDir, "bundle.json"))
 }
 
@@ -61,10 +61,10 @@ func TestPackCommandBuildsTrustBundle(t *testing.T) {
 
 	result, err := pemcastpack.Read(outputDir)
 	require.NoError(t, err)
-	require.Equal(t, bundle.TypeTrust, result.Metadata.Type)
+	require.Equal(t, bundle.TypeTrust, result.Pack.Type)
 	manifest, files, digest, err := bundle.Decode(result.Bundle)
 	require.NoError(t, err)
-	require.Equal(t, digest, result.Metadata.BundleSHA256)
+	require.Equal(t, bundle.Generation(digest), result.Pack.Generation)
 	require.Equal(t, bundle.TypeTrust, manifest.Type)
 	require.Len(t, files, 1)
 }

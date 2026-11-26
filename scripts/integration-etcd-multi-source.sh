@@ -87,8 +87,8 @@ __main() {
 		--etcd-prefix /pemcast/tenants/tenant-b \
 		--output-dir "${_work_dir}/pack-tenant-b" >/dev/null
 
-	_generation_tenant_a="$(jq -er .generation "${_work_dir}/pack-tenant-a/metadata.json")"
-	_generation_tenant_b="$(jq -er .generation "${_work_dir}/pack-tenant-b/metadata.json")"
+	_generation_tenant_a="$(jq -er .generation "${_work_dir}/pack-tenant-a/pack.json")"
+	_generation_tenant_b="$(jq -er .generation "${_work_dir}/pack-tenant-b/pack.json")"
 
 	cat >"${_work_dir}/agent.yaml" <<YAML
 agent:

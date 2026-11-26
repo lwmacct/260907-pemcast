@@ -32,9 +32,9 @@ var Command = &cli.Command{
 		if err := pack.Write(options.OutputDir, result); err != nil {
 			return err
 		}
-		data, err := json.Marshal(result.Metadata)
+		data, err := json.Marshal(result.Pack)
 		if err != nil {
-			return fmt.Errorf("encode pack metadata: %w", err)
+			return fmt.Errorf("encode pack manifest: %w", err)
 		}
 		_, err = fmt.Fprintln(command.Root().Writer, string(data))
 		return err

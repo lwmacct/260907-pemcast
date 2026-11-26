@@ -1,21 +1,26 @@
-// Package pack builds local immutable v6 certificate bundles and etcdctl input.
+// Package pack builds local immutable v6 certificate bundles.
 package pack
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/lwmacct/260907-pemcast/internal/bundle"
 	"github.com/lwmacct/260907-pemcast/internal/keyspace"
 )
 
-const MetadataSchema = "pemcast-pack/v6"
+// PackSchema is the manifest schema for the two-file local pack format.
+const PackSchema = "pemcast-pack/v1"
+
+const (
+	// BundleFileName is the exact etcd bundle value.
+	BundleFileName = "bundle.json"
+	// PackFileName is the minimal publication manifest.
+	PackFileName = "pack.json"
+)
 
 // Options describes one local packing operation. Packing never contacts etcd.
 type Options struct {
@@ -27,35 +32,23 @@ type Options struct {
 	CAPath          string
 }
 
-// Metadata describes a packed bundle without exposing its private key.
-type Metadata struct {
-	Schema            string                  `json:"schema"`
-	Type              string                  `json:"type"`
-	EtcdPrefix        string                  `json:"etcd-prefix"`
-	TargetID          string                  `json:"target-id"`
-	Generation        string                  `json:"generation"`
-	BundleSHA256      string                  `json:"bundle-sha256"`
-	BundleValueSHA256 string                  `json:"bundle-value-sha256"`
-	EncodedSize       int                     `json:"encoded-size"`
-	ActiveKey         string                  `json:"active-key"`
-	BundleKey         string                  `json:"bundle-key"`
-	Files             map[string]MetadataFile `json:"files"`
+// Pack contains only placement and human-readable identity fields. Every hash
+// and file role lives in bundle.json and is recomputed during validation.
+type Pack struct {
+	Schema     string `json:"schema"`
+	EtcdPrefix string `json:"etcd-prefix"`
+	TargetID   string `json:"target-id"`
+	Type       string `json:"type"`
+	Generation string `json:"generation"`
 }
 
-// MetadataFile names one source file role and raw-content digest.
-type MetadataFile struct {
-	Role   string `json:"role"`
-	SHA256 string `json:"sha256"`
-}
-
-// Result contains deterministic local publication artifacts.
+// Result contains the complete bundle bytes and its publication manifest.
 type Result struct {
-	Metadata Metadata
-	Bundle   []byte
-	StageTxn []byte
+	Pack   Pack
+	Bundle []byte
 }
 
-// Build validates local certificate material and derives every remote v6 artifact.
+// Build validates local certificate material and derives every publication artifact.
 func Build(options Options) (Result, error) {
 	if !bundle.SafeName(options.TargetID) {
 		return Result{}, fmt.Errorf("target id %q is unsafe", options.TargetID)
@@ -93,45 +86,36 @@ func Build(options Options) (Result, error) {
 		return Result{}, err
 	}
 	generation := bundle.Generation(digest)
-	metadata := Metadata{
-		Schema:            MetadataSchema,
-		Type:              options.Type,
-		EtcdPrefix:        keys.Prefix(),
-		TargetID:          options.TargetID,
-		Generation:        generation,
-		BundleSHA256:      digest,
-		BundleValueSHA256: hash(encoded),
-		EncodedSize:       len(encoded),
-		ActiveKey:         keys.ActiveKey(options.TargetID),
-		BundleKey:         keys.BundleKey(options.TargetID, generation),
-		Files:             metadataFiles(manifest),
-	}
 	return Result{
-		Metadata: metadata,
-		Bundle:   encoded,
-		StageTxn: []byte(stageTransaction(metadata.BundleKey, encoded)),
+		Pack: Pack{
+			Schema:     PackSchema,
+			EtcdPrefix: keys.Prefix(),
+			TargetID:   options.TargetID,
+			Type:       options.Type,
+			Generation: generation,
+		},
+		Bundle: encoded,
 	}, nil
 }
 
-// Read loads and strictly validates a pack directory. The stage transaction is
-// intentionally optional because it is only used by the manual etcdctl path.
+// Read loads and strictly validates a two-file pack directory.
 func Read(directory string) (Result, error) {
 	if strings.TrimSpace(directory) == "" {
 		return Result{}, fmt.Errorf("pack directory is empty")
 	}
-	metadataData, err := os.ReadFile(filepath.Join(directory, "metadata.json"))
+	packData, err := os.ReadFile(filepath.Join(directory, PackFileName))
 	if err != nil {
-		return Result{}, fmt.Errorf("read pack metadata: %w", err)
+		return Result{}, fmt.Errorf("read pack manifest: %w", err)
 	}
-	var metadata Metadata
-	if err := json.Unmarshal(metadataData, &metadata, json.RejectUnknownMembers(true)); err != nil {
-		return Result{}, fmt.Errorf("decode pack metadata: %w", err)
+	var manifest Pack
+	if err := json.Unmarshal(packData, &manifest, json.RejectUnknownMembers(true)); err != nil {
+		return Result{}, fmt.Errorf("decode pack manifest: %w", err)
 	}
-	bundleData, err := os.ReadFile(filepath.Join(directory, "bundle.json"))
+	bundleData, err := os.ReadFile(filepath.Join(directory, BundleFileName))
 	if err != nil {
 		return Result{}, fmt.Errorf("read pack bundle: %w", err)
 	}
-	result := Result{Metadata: metadata, Bundle: bundleData}
+	result := Result{Pack: manifest, Bundle: bundleData}
 	if err := Validate(result); err != nil {
 		return Result{}, err
 	}
@@ -140,70 +124,32 @@ func Read(directory string) (Result, error) {
 
 // Validate independently derives and checks every pack field used by publish.
 func Validate(result Result) error {
-	metadata := result.Metadata
-	if metadata.Schema != MetadataSchema {
-		return fmt.Errorf("unsupported pack metadata schema %q", metadata.Schema)
+	packManifest := result.Pack
+	if packManifest.Schema != PackSchema {
+		return fmt.Errorf("unsupported pack schema %q", packManifest.Schema)
 	}
-	keys, err := keyspace.NewKeys(metadata.EtcdPrefix)
-	if err != nil {
+	if _, err := keyspace.NewKeys(packManifest.EtcdPrefix); err != nil {
 		return err
 	}
-	if !bundle.SafeName(metadata.TargetID) {
-		return fmt.Errorf("pack target id %q is unsafe", metadata.TargetID)
-	}
-	if metadata.BundleValueSHA256 != hash(result.Bundle) {
-		return fmt.Errorf("pack bundle bytes do not match bundle-value-sha256")
-	}
-	if metadata.EncodedSize != len(result.Bundle) {
-		return fmt.Errorf(
-			"pack encoded size is %d but bundle contains %d bytes",
-			metadata.EncodedSize, len(result.Bundle),
-		)
+	if !bundle.SafeName(packManifest.TargetID) {
+		return fmt.Errorf("pack target id %q is unsafe", packManifest.TargetID)
 	}
 
-	manifest, files, digest, err := bundle.Decode(result.Bundle)
+	manifest, _, digest, err := bundle.Decode(result.Bundle)
 	if err != nil {
 		return fmt.Errorf("decode pack bundle: %w", err)
 	}
-	if digest != metadata.BundleSHA256 {
-		return fmt.Errorf("pack bundle digest does not match bundle-sha256")
-	}
-	if err := bundle.ValidateGeneration(metadata.Generation, digest); err != nil {
+	if err := bundle.ValidateGeneration(packManifest.Generation, digest); err != nil {
 		return fmt.Errorf("pack generation is invalid: %w", err)
 	}
-	if expectedActiveKey := keys.ActiveKey(metadata.TargetID); metadata.ActiveKey != expectedActiveKey {
-		return fmt.Errorf("pack active key %q does not match expected %q", metadata.ActiveKey, expectedActiveKey)
-	}
-	expectedBundleKey := keys.BundleKey(metadata.TargetID, metadata.Generation)
-	if metadata.BundleKey != expectedBundleKey {
-		return fmt.Errorf("pack bundle key %q does not match expected %q", metadata.BundleKey, expectedBundleKey)
-	}
-	if metadata.Type != manifest.Type {
-		return fmt.Errorf("pack metadata type %q does not match bundle type %q", metadata.Type, manifest.Type)
-	}
-
-	expectedRoles := expectedFileRoles(manifest.Type)
-	if expectedRoles == nil || len(files) != len(expectedRoles) ||
-		len(manifest.Files) != len(expectedRoles) || len(metadata.Files) != len(expectedRoles) {
-		return fmt.Errorf("pack type %q has an invalid file set", manifest.Type)
-	}
-	for _, file := range manifest.Files {
-		expected, ok := metadata.Files[file.Name]
-		if !ok {
-			return fmt.Errorf("pack metadata is missing file %q", file.Name)
-		}
-		if expected.Role != file.Role || expected.SHA256 != file.SHA256 {
-			return fmt.Errorf("pack metadata does not match bundle file %q", file.Name)
-		}
-		if wanted, ok := expectedRoles[file.Name]; !ok || file.Role != wanted {
-			return fmt.Errorf("pack bundle file %q has an invalid role for type %q", file.Name, manifest.Type)
-		}
+	if packManifest.Type != manifest.Type {
+		return fmt.Errorf("pack type %q does not match bundle type %q", packManifest.Type, manifest.Type)
 	}
 	return nil
 }
 
-// Write creates a new output directory containing the bundle, metadata, and
-// etcdctl stage transaction. It refuses to replace an existing directory.
+// Write creates a new two-file output directory. It refuses to replace an
+// existing directory.
 func Write(outputDir string, result Result) error {
 	outputDir = filepath.Clean(outputDir)
 	if outputDir == "." || outputDir == string(filepath.Separator) || !filepath.IsAbs(outputDir) {
@@ -211,12 +157,6 @@ func Write(outputDir string, result Result) error {
 	}
 	if err := Validate(result); err != nil {
 		return fmt.Errorf("refuse invalid pack: %w", err)
-	}
-	expectedStageTxn := stageTransaction(result.Metadata.BundleKey, result.Bundle)
-	if len(result.StageTxn) == 0 {
-		result.StageTxn = []byte(expectedStageTxn)
-	} else if string(result.StageTxn) != expectedStageTxn {
-		return fmt.Errorf("pack stage transaction does not match bundle and bundle key")
 	}
 	if _, err := os.Stat(outputDir); err == nil {
 		return fmt.Errorf("output directory %q already exists", outputDir)
@@ -239,17 +179,14 @@ func Write(outputDir string, result Result) error {
 		}
 	}()
 
-	metadata, err := json.Marshal(result.Metadata)
+	packData, err := json.Marshal(result.Pack)
 	if err != nil {
-		return fmt.Errorf("encode pack metadata: %w", err)
+		return fmt.Errorf("encode pack manifest: %w", err)
 	}
-	if err := writeFile(filepath.Join(staging, "bundle.json"), result.Bundle, 0o600); err != nil {
+	if err := writeFile(filepath.Join(staging, BundleFileName), result.Bundle, 0o600); err != nil {
 		return err
 	}
-	if err := writeFile(filepath.Join(staging, "metadata.json"), append(metadata, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(staging, "stage.txn"), result.StageTxn, 0o600); err != nil {
+	if err := writeFile(filepath.Join(staging, PackFileName), append(packData, '\n'), 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(staging, outputDir); err != nil {
@@ -257,18 +194,6 @@ func Write(outputDir string, result Result) error {
 	}
 	keepStaging = false
 	return nil
-}
-
-func stageTransaction(bundleKey string, bundleValue []byte) string {
-	key := strconv.Quote(bundleKey)
-	return strings.Join([]string{
-		fmt.Sprintf("create(%s) = %q", key, "0"),
-		"",
-		fmt.Sprintf("put %s %s", key, strconv.Quote(string(bundleValue))),
-		"",
-		"",
-		"",
-	}, "\n")
 }
 
 func readFile(path string) ([]byte, error) {
@@ -292,31 +217,4 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("sync file %q: %w", path, err)
 	}
 	return file.Close()
-}
-
-func hash(value []byte) string {
-	sum := sha256.Sum256(value)
-	return hex.EncodeToString(sum[:])
-}
-
-func metadataFiles(manifest bundle.Manifest) map[string]MetadataFile {
-	files := make(map[string]MetadataFile, len(manifest.Files))
-	for _, file := range manifest.Files {
-		files[file.Name] = MetadataFile{Role: file.Role, SHA256: file.SHA256}
-	}
-	return files
-}
-
-func expectedFileRoles(bundleType string) map[string]string {
-	switch bundleType {
-	case bundle.TypeTLSServer, bundle.TypeTLSClient:
-		return map[string]string{
-			bundle.NameCertificateChain: bundle.RoleCertificateChain,
-			bundle.NamePrivateKey:       bundle.RolePrivateKey,
-		}
-	case bundle.TypeTrust:
-		return map[string]string{bundle.NameCABundle: bundle.RoleCACertificate}
-	default:
-		return nil
-	}
 }

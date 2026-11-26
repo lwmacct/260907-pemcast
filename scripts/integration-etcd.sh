@@ -72,10 +72,10 @@ __main() {
 		--etcd-prefix /pemcast \
 		--output-dir "${_work_dir}/pack-b" >/dev/null
 
-	_generation_a="$(jq -er .generation "${_work_dir}/pack-a/metadata.json")"
-	_generation_b="$(jq -er .generation "${_work_dir}/pack-b/metadata.json")"
-	_bundle_key_b="$(jq -er '.["bundle-key"]' "${_work_dir}/pack-b/metadata.json")"
-	_active_key="$(jq -er '.["active-key"]' "${_work_dir}/pack-a/metadata.json")"
+	_generation_a="$(jq -er .generation "${_work_dir}/pack-a/pack.json")"
+	_generation_b="$(jq -er .generation "${_work_dir}/pack-b/pack.json")"
+	_bundle_key_b="/pemcast/v6/bundles/nginx/${_generation_b}"
+	_active_key="/pemcast/v6/active/nginx"
 
 	cat >"${_work_dir}/agent.yaml" <<YAML
 agent:

@@ -2,7 +2,7 @@
 
 ## 定位
 
-pemcast 是一个 pull-only certificate agent 与 staged publisher. `pemcast tools pack` 在本地校验证书并生成 immutable v6 bundle 与 metadata; `pemcast publish` 先 stage bundle, 再用 active pointer 的 value + ModRevision CAS 提交发布. agent 只监听 active pointer, 按事件 revision exact-key 读取 bundle, 校验后在本地物化 immutable release 并切换稳定 symlink. 服务重载交给可信 hook.
+pemcast 是一个 pull-only certificate agent 与 staged publisher. `pemcast tools pack` 在本地校验证书并生成 immutable v6 bundle 与最小 pack manifest; `pemcast publish` 先 stage bundle, 再用 active pointer 的 value + ModRevision CAS 提交发布. agent 只监听 active pointer, 按事件 revision exact-key 读取 bundle, 校验后在本地物化 immutable release 并切换稳定 symlink. 服务重载交给可信 hook.
 
 仓库不包含 etcd lease manager, service-control integration 或 HTTP API. etcdctl helper 位于 repo-deployment skill, 仅作为手动 fallback; 产品发布路径是单一 `pemcast publish --pack-dir`, 不存在 v4 plan/apply/activate 状态机. 顶层 `pemcast upgrade` 只提供 canonical v5 active 数据到 v6 的一次式迁移.
 
@@ -38,7 +38,7 @@ sequenceDiagram
     participant D as deployer
     participant H as hook
 
-    P->>P2: bundle.json + metadata.json
+    P->>P2: bundle.json + pack.json
     P2->>E: create bundle if absent
     P2->>E: active value + ModRevision CAS
     E-->>A: pointer event
@@ -120,18 +120,17 @@ agent 会拒绝 pointer generation 与 bundle digest 不一致的数据.
 
 ## 分阶段发布
 
-`pemcast tools pack` 只读取本地证书材料, 不访问 etcd. 它输出:
+`pemcast tools pack` 只读取本地证书材料, 不访问 etcd. 它输出两个文件:
 
-- `bundle.json`: canonical deterministic complete JSON bundle.
-- `metadata.json`: schema, prefix, target, generation, keys, encoded size, encoded bundle hash 和每个源文件 hash; 不包含私钥内容.
-- `stage.txn`: etcdctl transaction, 仅当 bundle key 不存在时写入 exact bundle bytes.
+- `bundle.json`: canonical deterministic complete JSON bundle, 是写入 etcd 的 exact value.
+- `pack.json`: 最小 publication manifest, 只包含 schema, etcd prefix, target ID, type 和 generation. 每个 file hash 和 role 都在 bundle.json 中, 不重复存储.
 
 发布分两步:
 
 1. Stage immutable bundle. bundle key 不存在则创建; 已存在则要求 encoded bytes 完全相同. 任何差异都是数据损坏并必须失败.
 2. Capture active pointer 的 generation 和 ModRevision, 再用 etcd transaction CAS pointer. 首次发布条件是 `create(active) = 0`; 更新条件是 active value 和 ModRevision 都匹配.
 
-`pemcast publish` 读取 pack 后会独立重算 encoded bundle hash, file hash, semantic whole digest, generation 和证书语义, 并拒绝 metadata keys 与当前 etcd prefix 不一致. 手动 `publish-v6.sh` 维护同一不变量, 但它不是产品镜像的一部分.
+`pemcast publish` 读取 pack 后会独立重算 file hash, semantic whole digest, generation 和证书语义, 并拒绝 pack prefix 与当前 etcd prefix 不一致. 手动 `publish-v6.sh` 读取 `pack.json` + `bundle.json`, 重算 generation 后执行 stage + pointer CAS; 它不是产品镜像的一部分.
 
 v6 允许存在未被 active pointer 引用的孤儿 bundle. 这是设计结果, 不是失败: bundle 是 object database, active pointer 是 ref. 消费者只 watch active prefix, 因此 bundle stage 本身没有发布语义. 唯一 commit point 是 pointer CAS 成功.
 
@@ -260,7 +259,7 @@ hook event 的 `previous-generation` 是切换前的 active generation, 首次�
 - `internal/keyspace`: 可配置 etcd namespace prefix 与固定 `/v6` key builder.
 - `internal/etcdsource`: active-prefix snapshot/watch, watch progress session 和 exact bundle fetch.
 - `internal/bundle`: v6 单 key manifest, digest, generation 和 TLS 校验.
-- `internal/pack`: local TLS 校验, deterministic bundle, metadata 和 stage transaction 生成.
+- `internal/pack`: local TLS 校验, deterministic bundle, 最小 pack manifest 和两文件输出.
 - `internal/publisher`: v6 pack 的 immutable staging 与 active pointer CAS 状态机.
 - `internal/upgrade`: v5-to-v6 snapshot, preflight, source-aware staged commit, postverify 和 optional old-prefix cleanup.
 - `internal/upgrade/legacy`: 当前二进制的 canonical v5 decoder/converter; v6-to-v7 一次性二进制直接替换为 v6 decoder/converter.

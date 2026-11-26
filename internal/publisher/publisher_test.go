@@ -27,8 +27,8 @@ func TestPublishInitialNoOpAndUpdate(t *testing.T) {
 	outcome, err := Publish(t.Context(), kv, first)
 	require.NoError(t, err)
 	require.Equal(t, OutcomePublished, outcome)
-	require.Equal(t, first.Metadata.Generation, kv.values[kv.ActiveKey("nginx")].Data)
-	require.Equal(t, string(first.Bundle), kv.values[kv.BundleKey("nginx", first.Metadata.Generation)].Data)
+	require.Equal(t, first.Pack.Generation, kv.values[kv.ActiveKey("nginx")].Data)
+	require.Equal(t, string(first.Bundle), kv.values[kv.BundleKey("nginx", first.Pack.Generation)].Data)
 
 	outcome, err = Publish(t.Context(), kv, first)
 	require.NoError(t, err)
@@ -37,15 +37,15 @@ func TestPublishInitialNoOpAndUpdate(t *testing.T) {
 	outcome, err = Publish(t.Context(), kv, second)
 	require.NoError(t, err)
 	require.Equal(t, OutcomePublished, outcome)
-	require.Equal(t, second.Metadata.Generation, kv.values[kv.ActiveKey("nginx")].Data)
-	require.Contains(t, kv.values, kv.BundleKey("nginx", first.Metadata.Generation))
-	require.Contains(t, kv.values, kv.BundleKey("nginx", second.Metadata.Generation))
+	require.Equal(t, second.Pack.Generation, kv.values[kv.ActiveKey("nginx")].Data)
+	require.Contains(t, kv.values, kv.BundleKey("nginx", first.Pack.Generation))
+	require.Contains(t, kv.values, kv.BundleKey("nginx", second.Pack.Generation))
 }
 
 func TestPublishRejectsExistingBundleMismatch(t *testing.T) {
 	result := packFixtureOne(t, "nginx", "a.example")
 	kv := newFakeKV("/pemcast")
-	kv.values[result.Metadata.BundleKey] = etcdsource.Value{
+	kv.values[kv.BundleKey(result.Pack.TargetID, result.Pack.Generation)] = etcdsource.Value{
 		Data:        "different bytes",
 		ModRevision: 1,
 		Exists:      true,
@@ -64,7 +64,7 @@ func TestPublishRejectsStaleActiveCAS(t *testing.T) {
 	kv.failSwap = true
 	_, err = Publish(t.Context(), kv, second)
 	require.ErrorContains(t, err, "active pointer changed during publication")
-	require.Equal(t, first.Metadata.Generation, kv.values[kv.ActiveKey("nginx")].Data)
+	require.Equal(t, first.Pack.Generation, kv.values[kv.ActiveKey("nginx")].Data)
 }
 
 func TestPublishSucceedsWhenLaterPublisherOverwritesActivePointer(t *testing.T) {
@@ -76,7 +76,7 @@ func TestPublishSucceedsWhenLaterPublisherOverwritesActivePointer(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, OutcomePublished, outcome)
 	require.Equal(t, "sha256-later-publication", kv.values[kv.ActiveKey("nginx")].Data)
-	require.Equal(t, string(result.Bundle), kv.values[result.Metadata.BundleKey].Data)
+	require.Equal(t, string(result.Bundle), kv.values[kv.BundleKey(result.Pack.TargetID, result.Pack.Generation)].Data)
 }
 
 func TestPublishRejectsPrefixMismatch(t *testing.T) {
@@ -90,7 +90,7 @@ func TestPublishRejectsPrefixMismatch(t *testing.T) {
 func TestPublishRejectsUnsafeRemoteActivePointer(t *testing.T) {
 	result := packFixtureOne(t, "nginx", "a.example")
 	kv := newFakeKV("/pemcast")
-	kv.values[result.Metadata.ActiveKey] = etcdsource.Value{
+	kv.values[kv.ActiveKey(result.Pack.TargetID)] = etcdsource.Value{
 		Data:        "../unsafe",
 		ModRevision: 7,
 		Exists:      true,

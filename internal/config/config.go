@@ -77,14 +77,14 @@ type Pack struct {
 	PrivateKeyPath  string `json:"private-key" desc:"path to privkey.pem"`
 	CAPath          string `json:"ca"          desc:"path to ca-bundle.pem for trust"`
 	EtcdPrefix      string `json:"etcd-prefix" desc:"etcd namespace prefix placed before /v6"`
-	OutputDir       string `json:"output-dir"  desc:"new absolute directory for bundle.json, metadata.json, and stage.txn"`
+	OutputDir       string `json:"output-dir"  desc:"new absolute directory for bundle.json and pack.json"`
 }
 
 // Seed configures offline materialization of one validated v6 pack.
 type Seed struct {
 	TargetID string `json:"target"   desc:"target ID from the agent configuration"`
 	Etcd     string `json:"etcd"     desc:"agent.etcds name when multiple targets share an ID"`
-	PackDir  string `json:"pack-dir" desc:"directory containing bundle.json and metadata.json"`
+	PackDir  string `json:"pack-dir" desc:"directory containing bundle.json and pack.json"`
 	Force    bool   `json:"force"    desc:"replace an existing different local release during an explicit rescue"`
 }
 

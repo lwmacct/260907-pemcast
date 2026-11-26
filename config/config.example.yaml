@@ -82,11 +82,11 @@ tools:
     private-key: "" # path to privkey.pem
     ca: "" # path to ca-bundle.pem for trust
     etcd-prefix: "/pemcast" # etcd namespace prefix placed before /v6
-    output-dir: "" # new absolute directory for bundle.json, metadata.json, and stage.txn
+    output-dir: "" # new absolute directory for bundle.json and pack.json
 
   # local v6 release seeder configuration
   seed:
     target: "" # target ID from the agent configuration
     etcd: "" # agent.etcds name when multiple targets share an ID
-    pack-dir: "" # directory containing bundle.json and metadata.json
+    pack-dir: "" # directory containing bundle.json and pack.json
     force: false # replace an existing different local release during an explicit rescue
