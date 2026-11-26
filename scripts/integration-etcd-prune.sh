@@ -105,7 +105,7 @@ __stage_pack() {
 	_target="$(jq -er '.["target-id"]' "${_directory}/pack.json")"
 	_generation="$(jq -er .generation "${_directory}/pack.json")"
 	_bundle_key="${_prefix%/}/v6/bundles/${_target}/${_generation}"
-	_bundle_key_json="$(jq -Rn --arg value "${_bundle_key}" '$value | @json')"
+	_bundle_key_json="$(jq -Rrn --arg value "${_bundle_key}" '$value | @json')"
 	_bundle_value_json="$(jq -Rs . "${_directory}/bundle.json")"
 	printf 'create(%s) = "0"\n\nput %s %s\n\n\n' \
 		"${_bundle_key_json}" \
