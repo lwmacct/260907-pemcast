@@ -65,7 +65,7 @@ func TestApplySeedsTrustBundle(t *testing.T) {
 	target := testTarget(root, 0)
 	target.Type = bundle.TypeTrust
 	target.Output.Files = map[string]config.OutputFile{
-		"ca-bundle": {Name: bundle.NameCABundle, Mode: config.FileMode("0644")},
+		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: config.FileMode("0644")},
 	}
 	result := buildTrustPack(t, target.ID)
 

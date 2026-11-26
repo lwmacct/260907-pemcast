@@ -19,7 +19,7 @@ PEMCAST_AGENT_TARGETS='[{"id":"nginx","etcd":"default",...}]'
 
 scalar 和 duration 是字符串. struct, slice 和 map 是 JSON 文档.
 
-配置 etcd 访问, 每个消费者一个 target type, output root 和 hook. role output, delete-policy 与 validation policy 都可省略. agent 用户需要对授权 prefix 只读, 对 output path 有持久写权限. 配置会拒绝重复或祖先/后代重叠的 output root. 非 dry-run agent 会在每个 root 下创建 `.pemcast/agent.lock` 并持有到进程退出, 第二个进程会立即失败.
+配置 etcd 访问, 每个消费者一个 target type 和 output root; hook 可选, 省略时只更新文件. role output, delete-policy 与 validation policy 都可省略. agent 用户需要对授权 prefix 只读, 对 output path 有持久写权限. 配置会拒绝重复或祖先/后代重叠的 output root. 非 dry-run agent 会在每个 root 下创建 mode `0700` 的 `.pemcast/` 和其中的 `agent.lock`, 并持有到进程退出; 已存在的 output root 与 `.pemcast` 也会被校正为 `0700`, 第二个进程会立即失败.
 
 `output.files` 按 role 覆盖 public 文件名和 mode, 可以整体省略:
 
@@ -35,11 +35,50 @@ output:
       mode: "0600"
 ```
 
-默认 identity 输出是 `fullchain.pem` mode `0644` 与 `privkey.pem` mode `0600`; trust 输出是 `ca-bundle.pem` mode `0644`. name 只能是根级安全文件名, 不能是 `current` 或 `.pemcast`, 不同 role 也不能重名.
+默认 identity 输出是 `fullchain.pem` mode `0644` 与 `privkey.pem` mode `0600`; trust 输出是 `ca-bundle.pem` mode `0644`. trust 的 role key 是 `ca-certificate`, 与 bundle role 一致. name 只能是根级安全文件名, 不能是 `current` 或 `.pemcast`, 不同 role 也不能重名.
 
 省略 `delete-policy` 时使用 `retain`. 省略 `validation` 时拒绝过期证书, 并要求剩余有效期至少 `336h`; 测试场景可显式缩短 `minimum-validity`. 过期证书没有配置开关.
 
-watch 模式没有周期 resync. agent 长驻 active-prefix watcher, 按 `progress-interval` 请求 progress response; 超过 `progress-timeout` 没有 event 或 progress 时才重建 snapshot/watch. 不要为了消除 auth token warning 调整 etcd `auth-token-ttl`.
+`tls-server` target 可以额外配置 `validation.server-names`, 要求 leaf 证书匹配列出的 DNS 名或 IP; 该字段只允许用于 `tls-server`:
+
+```yaml
+validation:
+  minimum-validity: 336h
+  server-names:
+    - example.com
+```
+
+配置校验还要求 `agent.watch.progress-timeout` 至少是 `progress-interval` 的 3 倍, `agent.max-concurrent` 为正数, 同一个 etcd 下的 target ID 唯一, 且 output root 不能重复或互相包含. 配置 `hook.path` 时 `hook.timeout` 必须为正数, 默认 30s.
+
+watch 模式没有周期 resync. agent 长驻 active-prefix watcher, 按 `progress-interval` 请求 progress response; 超过 `progress-timeout` 没有 event 或 progress 时才重建 snapshot/watch. 重建使用有界指数退避和 jitter. 不要为了消除 auth token warning 调整 etcd `auth-token-ttl`.
+
+## 多 tenant agent
+
+一个 agent 进程可以同时消费多个 etcd tenant. 每个 `agent.etcds[]` entry 是一个 agent-local source, target 通过 `etcd` 字段引用它:
+
+```yaml
+agent:
+  etcds:
+    - name: tenant-a
+      endpoints: https://etcd.example:2379
+      prefix: /pemcast/tenants/tenant-a
+      user: agent-tenant-a:password
+      management-user: publisher-tenant-a:password
+    - name: tenant-b
+      endpoints: https://etcd.example:2379
+      prefix: /pemcast/tenants/tenant-b
+      user: agent-tenant-b:password
+      management-user: publisher-tenant-b:password
+  targets:
+    - id: example.com
+      etcd: tenant-a
+      # ...
+    - id: example.org
+      etcd: tenant-b
+      # ...
+```
+
+每个 etcd 拥有独立 client, snapshot/watch session 和重试状态; 所有 output root 仍由同一个进程按排序加锁, `agent.max-concurrent` 是全局并发上限. 不同 etcd 下的 target ID 可以相同, 因为它们属于不同远端 namespace. publish, upgrade 与 prune 通过必填 `--etcd-name <name>` 从同一个 `agent.etcds[]` 数组选择连接, 并使用该 entry 的 `management-user`.
 
 ## 常用 target type
 
@@ -155,6 +194,19 @@ pemcast --config /etc/pemcast/config.yaml upgrade \
 
 删除范围精确是 `<prefix>/v5/`. 仍在 watch v5 的旧 agent 会收到 active delete event; `retain` 保留本地 release, `fail` 报错. 它们不会自动切换到 v6. 不要在旧 publisher 仍可能写入时删除 v5, 否则可能出现协议分叉.
 
+### v4/v5 到 v6 破坏式切换
+
+pemcast v6 runtime 不读取, 不迁移和不兼容旧协议数据. `upgrade` 只提供 canonical v5 active 数据到 v6 的一次式迁移, 不支持 v4 及更早版本. 推荐切换顺序:
+
+1. 停止或禁用旧 v5 publisher.
+2. 初始化 v6 active reader, target bundle 和 publisher roles/users.
+3. 执行 `upgrade --dry-run`, 确认 type 映射和 v5 -> v6 generation 对照.
+4. 执行 `upgrade`, 默认保留 v5.
+5. 将 agent 配置和镜像升级到 v6, 保持同一个 `agent.etcds[].prefix`.
+6. 执行 `agent --once --dry-run`, 再执行一次同步或重启 watch agent.
+7. 用 `etcdctl` 核对 v6 active/bundle 和未授权访问.
+8. 确认所有消费端证书正常且旧客户端不再依赖 v5 后, 使用 `upgrade --delete-old-v5 --yes` 清理, 再按外部策略处理旧 roles/users.
+
 ## 校验与启动
 
 ```bash
@@ -179,6 +231,8 @@ pemcast --config /etc/pemcast/config.yaml \
 
 seed 不访问 etcd, 不写 agent state, 不改变 active pointer. 它只物化本地 content-addressed release 和 `current`. 随后 etcd 只读挂载完整 output root, 与 agent 同时启动. pointer 缺失时使用默认 retain 行为的 agent 会保留本地 release 并等待首次 publish.
 
+seed 不执行 hook; 服务重载由随后的 agent 或部署流程负责. 多 etcd 下 target ID 重名时, 用 `seed --etcd <name>` 指定 agent-local source.
+
 本地 `current` 指向不同 generation 时, seed 默认拒绝. 只有停止 agent 后的显式人工救援才使用 `seed --force`; 随后正常 publish 同一 pack, 再启动 agent. 不要用固定自签证书, 指纹 fallback 或 `insecure-skip-verify` 来隐藏这个首装边界.
 
 ## 部署分层
@@ -200,6 +254,8 @@ seed 不访问 etcd, 不写 agent state, 不改变 active pointer. 它只物化�
 ├── privkey.pem -> current/privkey.pem
 └── .pemcast/
 ```
+
+每个 output root 只保留最近 3 个非 active release, `current` 指向的 release 永不删除. 本地 release 不是远端备份; 需要更长的回滚窗口时保留旧 pack 目录并重新 publish.
 
 应用容器只读挂载完整 output root:
 
@@ -371,6 +427,8 @@ PEMCAST_BUNDLE_SHA256
 stdin 中的 JSON 使用 `source`, `target-id`, `generation`, `previous-generation`, `etcd-revision`, `release-dir`, `current-dir`, `changed-files`, `bundle-sha256` 和 `activated-at` 字段. hook 在启用后运行, 必须幂等.
 
 hook 默认只获得固定 `PATH` 和 `PEMCAST_*` 事件变量. `hook.pass-environment` 是显式放行的现有环境变量名列表. hook 输出收集上限为 4096 bytes, timeout 会终止整个 process group.
+
+`PEMCAST_PREVIOUS_GENERATION` 是切换前的 active generation, 首次启用为空, generation 未变化时等于当前 generation. `PEMCAST_CHANGED_FILES` 只列出本次 activation 内容发生变化的 public alias, 逗号分隔; generation 未变化时为空. `hook.timeout` 默认 30s, 配置 hook path 时必须为正数.
 
 ## 诊断
 

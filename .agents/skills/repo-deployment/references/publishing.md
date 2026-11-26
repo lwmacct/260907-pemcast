@@ -46,9 +46,29 @@ pemcast tools pack \
 6. 生成不含私钥内容的 `metadata.json`, 包含 encoded bundle SHA-256.
 7. 生成手动 etcdctl 方法使用的 `stage.txn`.
 
+输出目录结构:
+
+```text
+/secure/tmp/nginx-pack/
+├── bundle.json
+├── metadata.json
+└── stage.txn
+```
+
 输出目录必须不存在. `tls-server` 与 `tls-client` 的 `bundle.json` 和 `stage.txn` 包含私钥, 权限为 0600; 整个 pack 目录应保存在受限存储中并在使用后清理.
 
 `pemcast tools pack` 会在写盘前完整校验 pack. `stage.txn` 缺失时可由 bundle 与 bundle key 重建; 非空但与 bundle 不一致时拒绝写入.
+
+`tls-client` 使用相同的 `--certificate` 和 `--private-key` 输入, 但会按 clientAuth 用途校验. `trust` 使用 `--ca ca-bundle.pem`, 只分发 CA trust bundle, 不包含私钥:
+
+```bash
+pemcast tools pack \
+  --type trust \
+  --etcd-prefix /pemcast \
+  --target internal-ca \
+  --ca ca-bundle.pem \
+  --output-dir /secure/tmp/internal-ca-pack
+```
 
 ## 推荐 publish
 
@@ -173,6 +193,36 @@ pemcast --config /etc/pemcast/config.yaml status --json
 ```
 
 确认 local current digest 与远端 generation 的 digest 一致. watch 模式会自动触发 reconcile; `agent --once` 用于显式同步.
+
+## CI 中直接发布
+
+发布镜像包含 linux/amd64 `pemcast`. GitHub Actions 已有 Docker 服务, 不需要提取二进制, 安装 Go, 使用 ORAS, etcdctl, jq 或配置 GHCR 凭据:
+
+```bash
+_image="ghcr.io/lwmacct/260907-pemcast:<version>"
+_work="$(mktemp -d)"
+
+docker run --rm --platform linux/amd64 \
+  --volume "${CERTBOT_OUTPUT_DIR}/cert:/certs:ro" \
+  --volume "${_work}:/work" \
+  "${_image}" \
+  pemcast tools pack \
+    --type tls-server \
+    --etcd-prefix /pemcast \
+    --target nginx \
+    --certificate /certs/fullchain.pem \
+    --private-key /certs/privkey.pem \
+    --output-dir /work/pack
+
+docker run --rm --platform linux/amd64 \
+  --volume "${_work}:/work:ro" \
+  --volume "${PEMCAST_CONFIG}:/config.yaml:ro" \
+  "${_image}" \
+  pemcast --config /config.yaml publish \
+    --etcd-name default --pack-dir /work/pack
+```
+
+如果 etcd 使用 mTLS, 在配置中引用容器内可见的 CA/client cert/key 路径, 并把对应文件挂载进容器. 使用 exact version tag 或 digest.
 
 ## 回滚
 

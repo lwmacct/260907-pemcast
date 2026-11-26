@@ -74,6 +74,9 @@ func (t Target) Validate() error {
 	if t.Hook.Timeout < 0 {
 		return fmt.Errorf("hook.timeout must not be negative")
 	}
+	if strings.TrimSpace(t.Hook.Path) != "" && t.Hook.Timeout <= 0 {
+		return fmt.Errorf("hook.timeout must be positive when hook.path is configured")
+	}
 	for index, name := range t.Hook.PassEnvironment {
 		if !validEnvironmentName(name) {
 			return fmt.Errorf("hook.pass-environment[%d] must be a valid environment variable name", index)
@@ -89,9 +92,9 @@ func validBundleType(value string) bool {
 func expectedOutputRoles(bundleType string) map[string]struct{} {
 	switch bundleType {
 	case bundle.TypeTLSServer, bundle.TypeTLSClient:
-		return map[string]struct{}{"certificate-chain": {}, "private-key": {}}
+		return map[string]struct{}{bundle.RoleCertificateChain: {}, bundle.RolePrivateKey: {}}
 	case bundle.TypeTrust:
-		return map[string]struct{}{"ca-bundle": {}}
+		return map[string]struct{}{bundle.RoleCACertificate: {}}
 	default:
 		return nil
 	}
@@ -133,12 +136,12 @@ func defaultOutputFiles(bundleType string) map[string]OutputFile {
 	switch bundleType {
 	case bundle.TypeTLSServer, bundle.TypeTLSClient:
 		return map[string]OutputFile{
-			"certificate-chain": {Name: bundle.NameCertificateChain, Mode: FileMode("0644")},
-			"private-key":       {Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
+			bundle.RoleCertificateChain: {Name: bundle.NameCertificateChain, Mode: FileMode("0644")},
+			bundle.RolePrivateKey:       {Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
 		}
 	case bundle.TypeTrust:
 		return map[string]OutputFile{
-			"ca-bundle": {Name: bundle.NameCABundle, Mode: FileMode("0644")},
+			bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: FileMode("0644")},
 		}
 	default:
 		return nil

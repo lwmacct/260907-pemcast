@@ -22,16 +22,16 @@ func TestRunDeliversEnvironmentAndJSON(t *testing.T) {
 	err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$PEMCAST_SOURCE:$PEMCAST_TARGET:$PEMCAST_GENERATION\" > \"$1\"\ncat >> \"$1\"\n"), 0o700)
 	require.NoError(t, err)
 	event := Event{
-		Source: "bendian", TargetID: "nginx", Generation: "generation-1",
+		Source: "tenant-a", TargetID: "nginx", Generation: "generation-1",
 		BundleSHA256: "digest", ActivatedAt: time.Now(),
 	}
 	err = New().Run(context.Background(), config.Hook{Path: script, Args: []string{output}, Timeout: time.Second}, event)
 	require.NoError(t, err)
 	data, err := os.ReadFile(output)
 	require.NoError(t, err)
-	require.Contains(t, string(data), "bendian:nginx:generation-1")
+	require.Contains(t, string(data), "tenant-a:nginx:generation-1")
 	require.Contains(t, string(data), `"target-id":"nginx"`)
-	require.Contains(t, string(data), `"source":"bendian"`)
+	require.Contains(t, string(data), `"source":"tenant-a"`)
 }
 
 func TestRunUsesMinimalEnvironmentWithExplicitPassthrough(t *testing.T) {

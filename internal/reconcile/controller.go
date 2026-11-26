@@ -45,7 +45,17 @@ type validityState struct {
 	generation      string
 	notAfter        time.Time
 	minimumValidity time.Duration
-	rejectExpired   bool
+	minimumWarned   bool
+}
+
+// nextBoundary returns the next local policy boundary that should be reported.
+// A minimum-validity boundary is reported once; the expiry boundary is always
+// reported separately so a deployed certificate cannot silently expire.
+func (s validityState) nextBoundary() time.Time {
+	if s.minimumValidity > 0 && !s.minimumWarned {
+		return s.notAfter.Add(-s.minimumValidity)
+	}
+	return s.notAfter
 }
 
 // Config describes the controller-owned subset of agent runtime settings.
@@ -228,17 +238,15 @@ func (c *Controller) hookEvent(
 	target config.Target, generation string, revision int64,
 	material *bundle.Material, result deploy.Result,
 ) hook.Event {
-	files := target.Output.OrderedFiles()
-	changed := make([]string, 0, len(files))
-	for _, file := range files {
-		changed = append(changed, file.Name)
-	}
+	changed := make([]string, 0, len(result.ChangedFiles))
+	changed = append(changed, result.ChangedFiles...)
 	releaseDir := result.ReleaseDir
 	if releaseDir == "" {
 		releaseDir = result.CurrentDir
 	}
 	return hook.Event{
-		Source: c.sourceName, TargetID: target.ID, Generation: generation, EtcdRevision: revision,
+		Source: c.sourceName, TargetID: target.ID, Generation: generation,
+		PreviousGeneration: result.PreviousGeneration, EtcdRevision: revision,
 		ReleaseDir: releaseDir, CurrentDir: result.CurrentDir, ChangedFiles: changed,
 		BundleSHA256: material.Digest, ActivatedAt: time.Now(),
 	}
@@ -379,12 +387,6 @@ func (c *Controller) retryHook(ctx context.Context, id string, now time.Time) {
 }
 
 func (c *Controller) recordValidity(target config.Target, generation string, material *bundle.Material) {
-	if target.Validation.MinimumValidity <= 0 {
-		c.validityMu.Lock()
-		defer c.validityMu.Unlock()
-		delete(c.validity, target.ID)
-		return
-	}
 	if len(material.Certificates) == 0 {
 		return
 	}
@@ -397,7 +399,6 @@ func (c *Controller) recordValidity(target config.Target, generation string, mat
 	state := validityState{
 		generation: generation, notAfter: notAfter,
 		minimumValidity: target.Validation.MinimumValidity,
-		rejectExpired:   true,
 	}
 	c.validityMu.Lock()
 	defer c.validityMu.Unlock()
@@ -411,10 +412,7 @@ func (c *Controller) NextValidityCheck() (time.Time, bool) {
 	var next time.Time
 	found := false
 	for _, state := range c.validity {
-		boundary := state.notAfter
-		if state.minimumValidity > 0 {
-			boundary = boundary.Add(-state.minimumValidity)
-		}
+		boundary := state.nextBoundary()
 		if !found || boundary.Before(next) {
 			next = boundary
 			found = true
@@ -427,26 +425,30 @@ func (c *Controller) NextValidityCheck() (time.Time, bool) {
 // crosses its target policy boundary. It intentionally does not contact etcd.
 func (c *Controller) CheckValidity(ctx context.Context, now time.Time) {
 	type dueState struct {
-		id    string
-		state validityState
+		id      string
+		state   validityState
+		expired bool
 	}
 	var due []dueState
 	c.validityMu.Lock()
 	for id, state := range c.validity {
-		boundary := state.notAfter
-		if state.minimumValidity > 0 {
-			boundary = boundary.Add(-state.minimumValidity)
+		if now.Before(state.nextBoundary()) {
+			continue
 		}
-		if !now.Before(boundary) {
+		if state.minimumValidity > 0 && !state.minimumWarned && now.Before(state.notAfter) {
+			state.minimumWarned = true
+			c.validity[id] = state
 			due = append(due, dueState{id: id, state: state})
-			delete(c.validity, id)
+			continue
 		}
+		delete(c.validity, id)
+		due = append(due, dueState{id: id, state: state, expired: true})
 	}
 	c.validityMu.Unlock()
 	sort.Slice(due, func(i, j int) bool { return due[i].id < due[j].id })
 	for _, item := range due {
 		remaining := item.state.notAfter.Sub(now).Round(time.Second)
-		if item.state.minimumValidity > 0 {
+		if !item.expired {
 			c.logger.ErrorContext(
 				ctx, "certificate remaining validity is below policy",
 				"target", item.id, "generation", item.state.generation,

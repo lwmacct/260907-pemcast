@@ -49,6 +49,9 @@ agent:
           certificate-chain:
             name: "tls.crt" # public file name in the output root
             mode: "0644" # octal file mode
+          private-key:
+            name: "tls.key" # public file name in the output root
+            mode: "0600" # octal file mode
 
       # TLS material validation configuration
       validation:

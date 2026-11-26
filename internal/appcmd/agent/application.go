@@ -143,7 +143,7 @@ func (a *Application) runWatch(ctx context.Context, runtime *sourceRuntime) erro
 		if err := runtime.controller.ReconcileSnapshot(ctx, snapshot, true); err != nil {
 			a.logger.ErrorContext(ctx, "initial snapshot reconcile failed", "source", a.sourceLabel(runtime), "error", err)
 		}
-		failures = 0
+		sessionHealthy := false
 		session := runtime.source.WatchActive(ctx, snapshot.Revision)
 		progressTicker := time.NewTicker(a.config.Watch.ProgressInterval)
 		livenessTimer := time.NewTimer(a.config.Watch.ProgressTimeout)
@@ -175,8 +175,12 @@ func (a *Application) runWatch(ctx context.Context, runtime *sourceRuntime) erro
 				}
 				switch update.Kind {
 				case etcdsource.WatchCreated, etcdsource.WatchProgress:
+					if update.Kind == etcdsource.WatchProgress {
+						sessionHealthy = true
+					}
 					resetTimer(livenessTimer, time.Now().Add(a.config.Watch.ProgressTimeout))
 				case etcdsource.WatchEvent:
+					sessionHealthy = true
 					event := update.Event
 					if event.Revision <= snapshot.Revision {
 						resetTimer(livenessTimer, time.Now().Add(a.config.Watch.ProgressTimeout))
@@ -228,11 +232,22 @@ func (a *Application) runWatch(ctx context.Context, runtime *sourceRuntime) erro
 		stopDeadlineTimer(hookTimer)
 		stopDeadlineTimer(validityTimer)
 		_ = session.Close()
-		if !sleepContext(ctx, a.retryDelay(1)) {
+		failures = nextWatchFailures(failures, sessionHealthy)
+		if !sleepContext(ctx, a.retryDelay(failures)) {
 			return nil
 		}
 	}
 	return nil
+}
+
+// nextWatchFailures resets the backoff after a session that delivered at least
+// one event or progress response, and escalates when sessions keep ending
+// without proving liveness.
+func nextWatchFailures(failures int, healthy bool) int {
+	if healthy {
+		return 0
+	}
+	return failures + 1
 }
 
 func (a *Application) sourceLabel(runtime *sourceRuntime) string {

@@ -21,9 +21,11 @@ const currentLinkName = "current"
 
 // Result describes an active local release.
 type Result struct {
-	Changed    bool
-	ReleaseDir string
-	CurrentDir string
+	Changed            bool
+	PreviousGeneration string
+	ChangedFiles       []string
+	ReleaseDir         string
+	CurrentDir         string
 }
 
 // Deployer installs immutable local release directories and switches one symlink.
@@ -80,6 +82,10 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 	if err != nil {
 		return Result{}, fmt.Errorf("read active release digest: %w", err)
 	}
+	previousGeneration := ""
+	if currentDigest != "" {
+		previousGeneration = bundle.Generation(currentDigest)
+	}
 	currentDir := filepath.Join(output.Root, currentLinkName)
 	if currentDigest == material.Digest {
 		releaseDir := filepath.Join(output.Root, managedDirectory, "releases", "sha256-"+material.Digest)
@@ -89,8 +95,9 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 		if err := updateStableLinks(output, false); err != nil {
 			return Result{}, fmt.Errorf("repair stable links: %w", err)
 		}
-		return Result{CurrentDir: currentDir}, nil
+		return Result{PreviousGeneration: previousGeneration, CurrentDir: currentDir}, nil
 	}
+	changedFiles := changedPublicFiles(output, material)
 	managedRoot := filepath.Join(output.Root, managedDirectory)
 	releasesRoot := filepath.Join(managedRoot, "releases")
 	if err := os.MkdirAll(releasesRoot, config.DefaultDirectoryMode.Perm()); err != nil {
@@ -110,7 +117,23 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 	if err := pruneReleases(releasesRoot, releaseName, config.DefaultRetainReleases); err != nil {
 		return Result{}, fmt.Errorf("prune old releases: %w", err)
 	}
-	return Result{Changed: true, ReleaseDir: releaseDir, CurrentDir: currentDir}, nil
+	return Result{
+		Changed: true, PreviousGeneration: previousGeneration, ChangedFiles: changedFiles,
+		ReleaseDir: releaseDir, CurrentDir: currentDir,
+	}, nil
+}
+
+// changedPublicFiles reports the root-level public aliases whose bytes differ
+// from the currently active release. It runs before the current symlink moves.
+func changedPublicFiles(output config.Output, material *bundle.Material) []string {
+	changed := make([]string, 0, len(output.Files))
+	for _, file := range output.OrderedFiles() {
+		current, err := os.ReadFile(filepath.Join(output.Root, currentLinkName, file.Remote))
+		if err != nil || !bytes.Equal(current, material.Files[file.Remote]) {
+			changed = append(changed, file.Name)
+		}
+	}
+	return changed
 }
 
 // updateStableLinks ensures each public role file has a root-level symlink
@@ -397,10 +420,15 @@ func pruneReleases(root, active string, retain int) error {
 		releases = append(releases, release{name: entry.Name(), modTime: info.ModTime().UnixNano()})
 	}
 	sort.Slice(releases, func(i, j int) bool { return releases[i].modTime > releases[j].modTime })
+	removed := false
 	for _, release := range releases[min(retain, len(releases)):] {
 		if err := os.RemoveAll(filepath.Join(root, release.name)); err != nil {
 			return err
 		}
+		removed = true
+	}
+	if removed {
+		return syncDirectory(root)
 	}
 	return nil
 }

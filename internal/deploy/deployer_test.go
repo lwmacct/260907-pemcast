@@ -40,6 +40,36 @@ func TestActivateSwitchesCompleteReleaseAndSkipsSameDigest(t *testing.T) {
 	require.False(t, result.Changed)
 }
 
+func TestActivateReportsPreviousGenerationAndChangedFiles(t *testing.T) {
+	root := t.TempDir()
+	output := identityOutput(root)
+	deployer := New()
+	first := &bundle.Material{Digest: "first", Files: map[string][]byte{
+		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("key-one"),
+	}}
+
+	result, err := deployer.Activate(first, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	require.Empty(t, result.PreviousGeneration)
+	require.Equal(t, []string{"privkey.pem", "fullchain.pem"}, result.ChangedFiles)
+
+	second := &bundle.Material{Digest: "second", Files: map[string][]byte{
+		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("key-two"),
+	}}
+	result, err = deployer.Activate(second, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	require.Equal(t, "sha256-first", result.PreviousGeneration)
+	require.Equal(t, []string{"privkey.pem"}, result.ChangedFiles)
+
+	result, err = deployer.Activate(second, output)
+	require.NoError(t, err)
+	require.False(t, result.Changed)
+	require.Equal(t, "sha256-second", result.PreviousGeneration)
+	require.Empty(t, result.ChangedFiles)
+}
+
 func TestActivatePrunesInactiveReleases(t *testing.T) {
 	root := t.TempDir()
 	output := identityOutput(root)

@@ -78,3 +78,10 @@ func TestNewRejectsCompetingProcessForSameOutputRoot(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, second.Close())
 }
+
+func TestNextWatchFailuresEscalatesUntilLivenessIsProven(t *testing.T) {
+	require.Equal(t, 1, nextWatchFailures(0, false))
+	require.Equal(t, 2, nextWatchFailures(1, false))
+	require.Equal(t, 3, nextWatchFailures(2, false))
+	require.Equal(t, 0, nextWatchFailures(3, true))
+}

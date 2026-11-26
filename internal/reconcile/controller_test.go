@@ -260,7 +260,9 @@ func TestReconcileDryRunDoesNotWrite(t *testing.T) {
 func TestReconcileChangedDigestRunsHookAndSavesState(t *testing.T) {
 	source := &fakeSource{material: testMaterial(t, "digest")}
 	deployer := &fakeDeployer{result: deploy.Result{
-		Changed: true, ReleaseDir: "/tmp/pemcast/nginx/.pemcast/releases/digest", CurrentDir: "/tmp/pemcast/nginx/current",
+		Changed: true, PreviousGeneration: "sha256-previous",
+		ChangedFiles: []string{"privkey.pem", "fullchain.pem"},
+		ReleaseDir:   "/tmp/pemcast/nginx/.pemcast/releases/digest", CurrentDir: "/tmp/pemcast/nginx/current",
 	}}
 	hooks := &fakeHookRunner{}
 	controller := newTestController(source, deployer, hooks, testControllerConfig())
@@ -273,7 +275,8 @@ func TestReconcileChangedDigestRunsHookAndSavesState(t *testing.T) {
 		t.Fatalf("hook call count = %d, want 1", len(events))
 	}
 	event := events[0]
-	if event.TargetID != "nginx" || event.Generation != "generation-1" || event.PreviousGeneration != "" {
+	if event.TargetID != "nginx" || event.Generation != "generation-1" ||
+		event.PreviousGeneration != "sha256-previous" {
 		t.Fatalf("unexpected hook event: %#v", event)
 	}
 	if event.ChangedFiles[0] != "privkey.pem" || event.ChangedFiles[1] != "fullchain.pem" {
@@ -321,7 +324,9 @@ func TestReconcileRecordsHookFailureAndRetriesWithoutRewritingRelease(t *testing
 
 func TestReconcileSnapshotCanRunUnchangedHook(t *testing.T) {
 	source := &fakeSource{material: testMaterial(t, "digest")}
-	deployer := &fakeDeployer{result: deploy.Result{CurrentDir: "/tmp/pemcast/nginx/current"}}
+	deployer := &fakeDeployer{result: deploy.Result{
+		PreviousGeneration: "sha256-same", CurrentDir: "/tmp/pemcast/nginx/current",
+	}}
 	hooks := &fakeHookRunner{}
 	controller := newTestController(source, deployer, hooks, testControllerConfig())
 
@@ -331,6 +336,10 @@ func TestReconcileSnapshotCanRunUnchangedHook(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, deployer.count())
 	require.Equal(t, 1, hooks.count())
+	events := hooks.events()
+	require.Len(t, events, 1)
+	require.Equal(t, "sha256-same", events[0].PreviousGeneration)
+	require.Empty(t, events[0].ChangedFiles)
 }
 
 func TestNewTargetEventReplacesPendingHook(t *testing.T) {
@@ -402,6 +411,11 @@ func TestValidityBoundaryIsCheckedWithoutAnotherRemoteFetch(t *testing.T) {
 	require.WithinDuration(t, time.Now().Add(30*time.Minute), deadline, time.Minute)
 
 	controller.CheckValidity(t.Context(), time.Now().Add(31*time.Minute))
+	deadline, exists = controller.NextValidityCheck()
+	require.True(t, exists)
+	require.WithinDuration(t, time.Now().Add(time.Hour), deadline, time.Minute)
+
+	controller.CheckValidity(t.Context(), time.Now().Add(time.Hour+time.Minute))
 	_, exists = controller.NextValidityCheck()
 	require.False(t, exists)
 	require.Len(t, source.recorded(), 1)

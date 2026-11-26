@@ -44,6 +44,7 @@ const (
 const (
 	DefaultDeletePolicy    = "retain"
 	DefaultMinimumValidity = 336 * time.Hour
+	DefaultHookTimeout     = 30 * time.Second
 )
 
 // Config is grouped by CLI subcommand so cfgm can trim command prefixes.
@@ -190,9 +191,9 @@ func (o Output) OrderedFiles() []OrderedOutputFile {
 		role   string
 		remote string
 	}{
-		{role: "private-key", remote: bundle.NamePrivateKey},
-		{role: "certificate-chain", remote: bundle.NameCertificateChain},
-		{role: "ca-bundle", remote: bundle.NameCABundle},
+		{role: bundle.RolePrivateKey, remote: bundle.NamePrivateKey},
+		{role: bundle.RoleCertificateChain, remote: bundle.NameCertificateChain},
+		{role: bundle.RoleCACertificate, remote: bundle.NameCABundle},
 	}
 	files := make([]OrderedOutputFile, 0, len(o.Files))
 	for _, item := range order {
@@ -261,7 +262,8 @@ func ExampleConfig() Config {
 			Output: Output{
 				Root: "/etc/nginx/tls",
 				Files: map[string]OutputFile{
-					"certificate-chain": {Name: "tls.crt", Mode: FileMode("0644")},
+					bundle.RoleCertificateChain: {Name: "tls.crt", Mode: FileMode("0644")},
+					bundle.RolePrivateKey:       {Name: "tls.key", Mode: FileMode("0600")},
 				},
 			},
 			Validation: Validation{
@@ -297,6 +299,9 @@ func (t Target) Normalized() Target {
 	}
 	if t.Validation.MinimumValidity == 0 {
 		t.Validation.MinimumValidity = DefaultMinimumValidity
+	}
+	if t.Hook.Timeout == 0 {
+		t.Hook.Timeout = DefaultHookTimeout
 	}
 	t.Output.Files = normalizeOutputFiles(t.Type, t.Output.Files)
 	return t

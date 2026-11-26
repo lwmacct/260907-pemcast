@@ -48,63 +48,63 @@ __main() {
 
 	printf '%s\n' \
 		root-multi-source \
-		agent-bendian-password \
-		publisher-bendian-password |
+		agent-tenant-a-password \
+		publisher-tenant-a-password |
 		bash "${_repo_root}/.agents/skills/repo-deployment/scripts/init-rbac.sh" \
-			--etcd-prefix /pemcast/tenants/bendian \
-			--agent-user agent-bendian \
-			--publisher-user publisher-bendian \
+			--etcd-prefix /pemcast/tenants/tenant-a \
+			--agent-user agent-tenant-a \
+			--publisher-user publisher-tenant-a \
 			shared >/dev/null
 	printf '%s\n' \
 		root-multi-source \
-		agent-lwmacct-password \
-		publisher-lwmacct-password |
+		agent-tenant-b-password \
+		publisher-tenant-b-password |
 		bash "${_repo_root}/.agents/skills/repo-deployment/scripts/init-rbac.sh" \
-			--etcd-prefix /pemcast/tenants/lwmacct \
-			--agent-user agent-lwmacct \
-			--publisher-user publisher-lwmacct \
+			--etcd-prefix /pemcast/tenants/tenant-b \
+			--agent-user agent-tenant-b \
+			--publisher-user publisher-tenant-b \
 			shared >/dev/null
 
-	openssl req -x509 -newkey ed25519 -nodes -subj '/CN=bendian.example' -days 30 \
+	openssl req -x509 -newkey ed25519 -nodes -subj '/CN=tenant-a.example' -days 30 \
 		-addext 'basicConstraints=critical,CA:FALSE' \
-		-keyout "${_work_dir}/bendian-key.pem" \
-		-out "${_work_dir}/bendian-cert.pem" >/dev/null 2>&1
-	openssl req -x509 -newkey ed25519 -nodes -subj '/CN=lwmacct.example' -days 30 \
+		-keyout "${_work_dir}/tenant-a-key.pem" \
+		-out "${_work_dir}/tenant-a-cert.pem" >/dev/null 2>&1
+	openssl req -x509 -newkey ed25519 -nodes -subj '/CN=tenant-b.example' -days 30 \
 		-addext 'basicConstraints=critical,CA:FALSE' \
-		-keyout "${_work_dir}/lwmacct-key.pem" \
-		-out "${_work_dir}/lwmacct-cert.pem" >/dev/null 2>&1
+		-keyout "${_work_dir}/tenant-b-key.pem" \
+		-out "${_work_dir}/tenant-b-cert.pem" >/dev/null 2>&1
 
 	"${_binary}" tools pack \
 		--type tls-server --target shared \
-		--certificate "${_work_dir}/bendian-cert.pem" \
-		--private-key "${_work_dir}/bendian-key.pem" \
-		--etcd-prefix /pemcast/tenants/bendian \
-		--output-dir "${_work_dir}/pack-bendian" >/dev/null
+		--certificate "${_work_dir}/tenant-a-cert.pem" \
+		--private-key "${_work_dir}/tenant-a-key.pem" \
+		--etcd-prefix /pemcast/tenants/tenant-a \
+		--output-dir "${_work_dir}/pack-tenant-a" >/dev/null
 	"${_binary}" tools pack \
 		--type tls-server --target shared \
-		--certificate "${_work_dir}/lwmacct-cert.pem" \
-		--private-key "${_work_dir}/lwmacct-key.pem" \
-		--etcd-prefix /pemcast/tenants/lwmacct \
-		--output-dir "${_work_dir}/pack-lwmacct" >/dev/null
+		--certificate "${_work_dir}/tenant-b-cert.pem" \
+		--private-key "${_work_dir}/tenant-b-key.pem" \
+		--etcd-prefix /pemcast/tenants/tenant-b \
+		--output-dir "${_work_dir}/pack-tenant-b" >/dev/null
 
-	_generation_bendian="$(jq -er .generation "${_work_dir}/pack-bendian/metadata.json")"
-	_generation_lwmacct="$(jq -er .generation "${_work_dir}/pack-lwmacct/metadata.json")"
+	_generation_tenant_a="$(jq -er .generation "${_work_dir}/pack-tenant-a/metadata.json")"
+	_generation_tenant_b="$(jq -er .generation "${_work_dir}/pack-tenant-b/metadata.json")"
 
 	cat >"${_work_dir}/agent.yaml" <<YAML
 agent:
   etcds:
-    - name: bendian
+    - name: tenant-a
       endpoints: ${_endpoint}
-      prefix: /pemcast/tenants/bendian
-      user: agent-bendian:agent-bendian-password
-      management-user: publisher-bendian:publisher-bendian-password
+      prefix: /pemcast/tenants/tenant-a
+      user: agent-tenant-a:agent-tenant-a-password
+      management-user: publisher-tenant-a:publisher-tenant-a-password
       dial-timeout: 1s
       request-timeout: 2s
-    - name: lwmacct
+    - name: tenant-b
       endpoints: ${_endpoint}
-      prefix: /pemcast/tenants/lwmacct
-      user: agent-lwmacct:agent-lwmacct-password
-      management-user: publisher-lwmacct:publisher-lwmacct-password
+      prefix: /pemcast/tenants/tenant-b
+      user: agent-tenant-b:agent-tenant-b-password
+      management-user: publisher-tenant-b:publisher-tenant-b-password
       dial-timeout: 1s
       request-timeout: 2s
   watch:
@@ -112,18 +112,18 @@ agent:
     progress-timeout: 600ms
   targets:
     - id: shared
-      etcd: bendian
+      etcd: tenant-a
       type: tls-server
       output:
-        root: ${_work_dir}/bendian
+        root: ${_work_dir}/tenant-a
       hook:
         path: /bin/true
         timeout: 2s
     - id: shared
-      etcd: lwmacct
+      etcd: tenant-b
       type: tls-server
       output:
-        root: ${_work_dir}/lwmacct
+        root: ${_work_dir}/tenant-b
       hook:
         path: /bin/true
         timeout: 2s
@@ -136,32 +136,32 @@ YAML
 	sleep 1
 
 	"${_binary}" --config "${_work_dir}/agent.yaml" publish \
-		--etcd-name bendian --pack-dir "${_work_dir}/pack-bendian" >/dev/null
+		--etcd-name tenant-a --pack-dir "${_work_dir}/pack-tenant-a" >/dev/null
 
 	"${_binary}" --config "${_work_dir}/agent.yaml" publish \
-		--etcd-name lwmacct --pack-dir "${_work_dir}/pack-lwmacct" >/dev/null
+		--etcd-name tenant-b --pack-dir "${_work_dir}/pack-tenant-b" >/dev/null
 
 	_deadline=$((SECONDS + 15))
 	while ((SECONDS < _deadline)); do
 		_status="$("${_binary}" --config "${_work_dir}/agent.yaml" status --json 2>/dev/null || true)"
-		_bendian_digest="$(jq -er '.targets[0].current["local-digest"] // empty' <<<"${_status}" 2>/dev/null || true)"
-		_lwmacct_digest="$(jq -er '.targets[1].current["local-digest"] // empty' <<<"${_status}" 2>/dev/null || true)"
-		if [[ "${_bendian_digest}" == "${_generation_bendian#sha256-}" &&
-			"${_lwmacct_digest}" == "${_generation_lwmacct#sha256-}" ]]; then
+		_tenant_a_digest="$(jq -er '.targets[0].current["local-digest"] // empty' <<<"${_status}" 2>/dev/null || true)"
+		_tenant_b_digest="$(jq -er '.targets[1].current["local-digest"] // empty' <<<"${_status}" 2>/dev/null || true)"
+		if [[ "${_tenant_a_digest}" == "${_generation_tenant_a#sha256-}" &&
+			"${_tenant_b_digest}" == "${_generation_tenant_b#sha256-}" ]]; then
 			break
 		fi
 		sleep 0.2
 	done
 
-	test "${_bendian_digest}" = "${_generation_bendian#sha256-}"
-	test "${_lwmacct_digest}" = "${_generation_lwmacct#sha256-}"
+	test "${_tenant_a_digest}" = "${_generation_tenant_a#sha256-}"
+	test "${_tenant_b_digest}" = "${_generation_tenant_b#sha256-}"
 	if grep -q 'invalid auth token' "${_work_dir}/agent.log"; then
 		cat "${_work_dir}/agent.log" >&2
 		printf '%s\n' 'multi-source agent logged an invalid auth token' >&2
 		return 1
 	fi
 
-	printf '%s\n' "multi-source integration ok: ${_generation_bendian} ${_generation_lwmacct}"
+	printf '%s\n' "multi-source integration ok: ${_generation_tenant_a} ${_generation_tenant_b}"
 }
 
 __main "$@"

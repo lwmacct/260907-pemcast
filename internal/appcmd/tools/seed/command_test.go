@@ -67,19 +67,19 @@ func TestSeedCommandRejectsPackTargetMismatch(t *testing.T) {
 }
 
 func TestSeedCommandSelectsTargetSource(t *testing.T) {
-	bendianRoot := filepath.Join(t.TempDir(), "bendian")
-	lwmacctRoot := filepath.Join(t.TempDir(), "lwmacct")
-	packDir := writePackWithPrefix(t, "shared", "bendian-shared", "/tenants/bendian")
-	configurationPath := writeMultiSourceConfiguration(t, bendianRoot, lwmacctRoot)
+	tenantARoot := filepath.Join(t.TempDir(), "tenant-a")
+	tenantBRoot := filepath.Join(t.TempDir(), "tenant-b")
+	packDir := writePackWithPrefix(t, "shared", "tenant-a-shared", "/tenants/tenant-a")
+	configurationPath := writeMultiSourceConfiguration(t, tenantARoot, tenantBRoot)
 
 	arguments := []string{
 		"pemcast", "--config", configurationPath,
-		"tools", "seed", "--target", "shared", "--etcd", "bendian", "--pack-dir", packDir,
+		"tools", "seed", "--target", "shared", "--etcd", "tenant-a", "--pack-dir", packDir,
 	}
 	configureOnce.Do(func() { appconfig.Manager.MustConfigure(application) })
 	require.NoError(t, application.Run(t.Context(), arguments))
-	require.FileExists(t, filepath.Join(bendianRoot, "current", "fullchain.pem"))
-	require.NoDirExists(t, lwmacctRoot)
+	require.FileExists(t, filepath.Join(tenantARoot, "current", "fullchain.pem"))
+	require.NoDirExists(t, tenantBRoot)
 
 	arguments = []string{
 		"pemcast", "--config", configurationPath,
@@ -140,34 +140,34 @@ func writeConfiguration(t *testing.T, root string) string {
 	return configurationPath
 }
 
-func writeMultiSourceConfiguration(t *testing.T, bendianRoot, lwmacctRoot string) string {
+func writeMultiSourceConfiguration(t *testing.T, tenantARoot, tenantBRoot string) string {
 	t.Helper()
 
 	configurationPath := filepath.Join(t.TempDir(), "config.yaml")
 	configuration := fmt.Sprintf(`agent:
   etcds:
-    - name: bendian
+    - name: tenant-a
       endpoints: http://127.0.0.1:1
-      prefix: /tenants/bendian
+      prefix: /tenants/tenant-a
       dial-timeout: 1s
       request-timeout: 1s
-    - name: lwmacct
+    - name: tenant-b
       endpoints: http://127.0.0.1:1
-      prefix: /tenants/lwmacct
+      prefix: /tenants/tenant-b
       dial-timeout: 1s
       request-timeout: 1s
   targets:
     - id: shared
-      etcd: bendian
+      etcd: tenant-a
       type: tls-server
       output:
         root: %s
     - id: shared
-      etcd: lwmacct
+      etcd: tenant-b
       type: tls-server
       output:
         root: %s
-`, bendianRoot, lwmacctRoot)
+`, tenantARoot, tenantBRoot)
 	require.NoError(t, os.WriteFile(configurationPath, []byte(configuration), 0o600))
 	return configurationPath
 }

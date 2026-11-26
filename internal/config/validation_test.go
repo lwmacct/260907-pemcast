@@ -44,7 +44,7 @@ func TestValidateTargetTypesAndOutputFiles(t *testing.T) {
 
 	target.Type = bundle.TypeTrust
 	target.Output.Files = map[string]OutputFile{
-		"ca-bundle": {Name: bundle.NameCABundle, Mode: FileMode("0644")},
+		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: FileMode("0644")},
 	}
 	cfg.Agent.Targets[0] = targetForSource("default", target)
 	require.NoError(t, cfg.Validate())
@@ -76,12 +76,25 @@ func TestNormalizeOutputFilesAppliesRoleDefaults(t *testing.T) {
 func TestNormalizeTargetAppliesSafetyDefaults(t *testing.T) {
 	target := validTarget("nginx", filepath.Join(t.TempDir(), "tls"))
 	target.DeletePolicy = ""
+	target.Hook = Hook{Path: "/bin/true"}
 	cfg := singleSourceConfig(target)
 	require.NoError(t, cfg.Validate())
 
 	normalized := cfg.Normalized().Agent.Targets[0]
 	require.Equal(t, DefaultDeletePolicy, normalized.DeletePolicy)
 	require.Equal(t, DefaultMinimumValidity, normalized.Validation.MinimumValidity)
+	require.Equal(t, DefaultHookTimeout, normalized.Hook.Timeout)
+}
+
+func TestValidateRejectsConfiguredHookWithoutTimeout(t *testing.T) {
+	target := validTarget("nginx", filepath.Join(t.TempDir(), "tls"))
+	target.DeletePolicy = DefaultDeletePolicy
+	target.Validation.MinimumValidity = DefaultMinimumValidity
+	target.Hook = Hook{Path: "/bin/true"}
+	require.ErrorContains(t, target.Validate(), "hook.timeout must be positive")
+
+	target.Hook.Timeout = -time.Second
+	require.ErrorContains(t, target.Validate(), "must not be negative")
 }
 
 func TestValidateRejectsUnsafeOrDuplicatedOutputFileNames(t *testing.T) {
@@ -138,22 +151,22 @@ func TestValidateRejectsOverlappingOutputRootsAcrossSources(t *testing.T) {
 func TestValidateAndBuildMultipleSourceRuntimes(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Agent.Etcds = []Source{
-		validSourceEtcd("bendian", "/tenants/bendian", "bendian-agent:secret-one"),
-		validSourceEtcd("lwmacct", "/tenants/lwmacct", "lwmacct-agent:secret-two"),
+		validSourceEtcd("tenant-a", "/tenants/tenant-a", "tenant-a-agent:secret-one"),
+		validSourceEtcd("tenant-b", "/tenants/tenant-b", "tenant-b-agent:secret-two"),
 	}
 	cfg.Agent.Targets = []Target{
-		targetForSource("bendian", validTarget("shared", filepath.Join(t.TempDir(), "bendian"))),
-		targetForSource("lwmacct", validTarget("shared", filepath.Join(t.TempDir(), "lwmacct"))),
+		targetForSource("tenant-a", validTarget("shared", filepath.Join(t.TempDir(), "tenant-a"))),
+		targetForSource("tenant-b", validTarget("shared", filepath.Join(t.TempDir(), "tenant-b"))),
 	}
 
 	require.NoError(t, cfg.Validate())
 	runtimes, err := cfg.Agent.SourceRuntimes()
 	require.NoError(t, err)
 	require.Len(t, runtimes, 2)
-	require.Equal(t, "bendian", runtimes[0].Name)
-	require.Equal(t, "/tenants/bendian", runtimes[0].Etcd.Prefix)
+	require.Equal(t, "tenant-a", runtimes[0].Name)
+	require.Equal(t, "/tenants/tenant-a", runtimes[0].Etcd.Prefix)
 	require.Equal(t, []string{"shared"}, targetIDs(runtimes[0].Targets))
-	require.Equal(t, "lwmacct", runtimes[1].Name)
+	require.Equal(t, "tenant-b", runtimes[1].Name)
 	require.Equal(t, []string{"shared"}, targetIDs(runtimes[1].Targets))
 }
 
@@ -209,14 +222,14 @@ func TestValidateRejectsMissingOrUnusedSourceReferences(t *testing.T) {
 	require.ErrorContains(t, cfg.Validate(), "does not exist")
 
 	cfg = DefaultConfig()
-	cfg.Agent.Etcds = []Source{source("bendian"), source("lwmacct")}
-	cfg.Agent.Targets = []Target{targetForSource("bendian", validTarget("shared", filepath.Join(t.TempDir(), "tls")))}
-	require.ErrorContains(t, cfg.Validate(), `agent etcd "lwmacct" has no targets`)
+	cfg.Agent.Etcds = []Source{source("tenant-a"), source("tenant-b")}
+	cfg.Agent.Targets = []Target{targetForSource("tenant-a", validTarget("shared", filepath.Join(t.TempDir(), "tls")))}
+	require.ErrorContains(t, cfg.Validate(), `agent etcd "tenant-b" has no targets`)
 
 	cfg.Agent.Etcds = nil
 	require.ErrorContains(t, cfg.Validate(), "agent.etcds is required")
 
-	cfg.Agent.Etcds = []Source{source("bendian")}
+	cfg.Agent.Etcds = []Source{source("tenant-a")}
 	cfg.Agent.Targets = nil
 	require.ErrorContains(t, cfg.Validate(), "agent.targets is required")
 }
@@ -231,20 +244,20 @@ func TestValidateRejectsDuplicateTargetsSourcesAndInvalidUsers(t *testing.T) {
 
 	cfg = DefaultConfig()
 	cfg.Agent.Etcds = []Source{
-		validSourceEtcd("bendian", "/tenants/bendian", ""),
-		validSourceEtcd("bendian", "/tenants/other", ""),
+		validSourceEtcd("tenant-a", "/tenants/tenant-a", ""),
+		validSourceEtcd("tenant-a", "/tenants/other", ""),
 	}
-	cfg.Agent.Targets = []Target{targetForSource("bendian", validTarget("shared", root))}
+	cfg.Agent.Targets = []Target{targetForSource("tenant-a", validTarget("shared", root))}
 	require.ErrorContains(t, cfg.Validate(), "configured more than once")
 
 	cfg = DefaultConfig()
-	cfg.Agent.Etcds = []Source{validSourceEtcd("../unsafe", "/tenants/bendian", "")}
+	cfg.Agent.Etcds = []Source{validSourceEtcd("../unsafe", "/tenants/tenant-a", "")}
 	cfg.Agent.Targets = []Target{targetForSource("../unsafe", validTarget("shared", root))}
 	require.ErrorContains(t, cfg.Validate(), "safe etcd name")
 
 	cfg = DefaultConfig()
-	cfg.Agent.Etcds = []Source{validSourceEtcd("bendian", "/tenants/bendian", "missing-password")}
-	cfg.Agent.Targets = []Target{targetForSource("bendian", validTarget("shared", root))}
+	cfg.Agent.Etcds = []Source{validSourceEtcd("tenant-a", "/tenants/tenant-a", "missing-password")}
+	cfg.Agent.Targets = []Target{targetForSource("tenant-a", validTarget("shared", root))}
 	require.ErrorContains(t, cfg.Validate(), "etcd user")
 
 	cfg.Agent.Etcds[0].User = "agent:agent-secret"

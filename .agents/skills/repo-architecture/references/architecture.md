@@ -6,7 +6,7 @@ pemcast 是一个 pull-only certificate agent 与 staged publisher. `pemcast too
 
 仓库不包含 etcd lease manager, service-control integration 或 HTTP API. etcdctl helper 位于 repo-deployment skill, 仅作为手动 fallback; 产品发布路径是单一 `pemcast publish --pack-dir`, 不存在 v4 plan/apply/activate 状态机. 顶层 `pemcast upgrade` 只提供 canonical v5 active 数据到 v6 的一次式迁移.
 
-`pemcast tools seed` 可以在首装或显式救援时离线物化同一个 deterministic release, 但不读写远端 pointer 或 agent state.
+`pemcast tools seed` 可以在首装或显式救援时离线物化同一个 deterministic release, 但不读写远端 pointer 或 agent state, 也不执行 hook.
 
 ## 运行流程
 
@@ -179,7 +179,7 @@ v5 generation 不会推导 v6 generation; upgrade 从原始材料重建 v6 seman
 6. 通过 deployer 读取并校验本地 current release; digest 相同则完整复核 mapped bytes, modes 与目录树.
 7. 只在本地 selected digest 不同 时创建 immutable release 并原子切换 symlink.
 8. 激活后执行 hook; 失败时保留已验证 material 与 event, 由独立指数退避重试.
-9. 记录证书时间元数据, 在 minimum-validity 或 expiry 边界本机告警, 不制造远端请求.
+9. 记录证书时间元数据, 在 minimum-validity 和 expiry 边界各本机告警一次, 不制造远端请求.
 
 不同 target 可以并发. snapshot 缺失 target 时按 `delete-policy` 处理: 默认 `retain` 保留本地文件并记录日志, 显式 `fail` 返回错误. agent 不自动删除本地 target. 过期证书始终拒绝; 默认还要求剩余有效期至少 336h.
 
@@ -194,7 +194,7 @@ v5 generation 不会推导 v6 generation; upgrade 从原始材料重建 v6 seman
     └── sha256-active/
 ```
 
-release 先写入 staging directory, 内部固定使用协议 bundle 文件名和 role mode, 写入 `.pemcast-digest`, fsync, rename 到最终 immutable 目录, 再用临时 symlink 原子切换. 复用已有 release 时校验 digest marker, release file bytes, modes 和完整目录树. active release 永不 prune.
+release 先写入 staging directory, 内部固定使用协议 bundle 文件名和 role mode, 写入 `.pemcast-digest`, fsync, rename 到最终 immutable 目录, 再用临时 symlink 原子切换. 复用已有 release 时校验 digest marker, release file bytes, modes 和完整目录树. active release 永不 prune; 每个 output root 只保留最近 3 个非 active release.
 
 远端 generation 和本地 release 都由 digest 推导, 因此相同内容不会产生重复 release.
 
@@ -204,6 +204,8 @@ release 先写入 staging directory, 内部固定使用协议 bundle 文件名�
 
 - identity: `fullchain.pem` mode `0644`, `privkey.pem` mode `0600`.
 - trust: `ca-bundle.pem` mode `0644`.
+
+trust 的 role key 是 `ca-certificate`, 与 bundle role 一致; `ca-bundle.pem` 只是默认 public 文件名.
 
 deployer 为 output root 下每个 role 维护一个文件级 symlink:
 
@@ -239,7 +241,9 @@ hook 是本机服务控制适配器, 不是远端状态回报机制. 它必须�
 
 hook 直接执行, 不经过 shell. 它获得固定 `PATH`, 显式放行环境变量和 `PEMCAST_*` event 变量, 并从 stdin 读取 JSON. timeout 时终止整个 process group. 失败输出在收集阶段限制为 4096 bytes.
 
-hook 在 symlink 切换后执行. 失败记录在进程内 pending hook 状态; 后续独立重试会先复核本地 release, 再执行 hook, 不重写未变化 release. hook 必须幂等. agent 重启后内存 hook error 丢失, 但启动 snapshot 会对 unchanged release 重新执行 hook. 本地没有 state 文件; output root 文件系统是唯一 truth.
+hook 在 symlink 切换后执行. 失败记录在进程内 pending hook 状态; 后续独立重试会先复核本地 release, 再执行 hook, 不重写未变化 release. hook 必须幂等. agent 重启后内存 hook error 丢失, 但启动 snapshot 会对 unchanged release 重新执行 hook. 本地没有 state 文件; output root 文件系统是唯一 truth. hook timeout 默认 30s, 配置 hook path 时必须为正数.
+
+hook event 的 `previous-generation` 是切换前的 active generation, 首次启用为空, generation 未变化时等于当前 generation. `changed-files` 只列出本次 activation 内容发生变化的 public alias; generation 未变化时为空.
 
 
 ## 包地图
