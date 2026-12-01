@@ -37,6 +37,105 @@ output:
 
 默认 identity 输出是 `fullchain.pem` mode `0644` 与 `privkey.pem` mode `0600`; trust 输出是 `ca-bundle.pem` mode `0644`. trust 的 role key 是 `ca-certificate`, 与 bundle role 一致. name 只能是根级安全文件名, 不能是 `current` 或 `.pemcast`, 不同 role 也不能重名.
 
+### PKCS12 派生输出
+
+需要文件型 keystore/truststore 的应用可以启用 `output.pkcs12`. 该文件在 activation 时由已校验的 PEM bundle 派生, 不进入 etcd:
+
+```yaml
+output:
+  root: /var/lib/pemcast/app
+  pkcs12:
+    name: keystore.p12
+    mode: "0600"
+    password: "replace-with-a-strong-password"
+    profile: modern2023
+```
+
+identity target (`tls-server`, `tls-client`) 生成包含私钥和完整证书链的 keystore, 默认 name `keystore.p12`, mode `0600`, 必须配置非空密码. trust target 生成只含 CA 的 truststore, 默认 name `truststore.p12`, mode `0644`; 密码可以省略, 省略时生成 passwordless truststore. name 必须是根级安全文件名, 不能与 role 文件重名, 也不能使用 `current` 或 `.pemcast`.
+
+keystore 默认 mode `0600`; 如果应用以不同用户运行, 显式配置 `mode` 或共享 group, 并确保 output root 的目录权限允许应用访问.
+
+`profile` 默认 `modern2023`, 适合 Java 12+ 和 OpenSSL 1.1.1+; `legacy-des` 用于旧 Java, 使用 3DES/SHA-1, 更弱但兼容性更好. PKCS12 输出只支持 RSA 和 ECDSA 私钥; Ed25519 target 会在 `agent --once --dry-run` 阶段报错. 密码支持 cfgm 的 `${VAR}` 展开, 变量名由部署方决定; 密码含字面 `$` 时用 `$$` 转义. 建议使用高熵密码, 例如 `openssl rand -hex 16`.
+
+Kafka 使用文件型 PKCS12 时, identity 和 trust 是两个 target, output root 不能重叠. 把它们的共同 output parent 挂载到 `/etc/kafka/tls`, 例如 target root 分别为 `/var/lib/pemcast/kafka-identity` 和 `/var/lib/pemcast/kafka-trust`, 应用读取:
+
+```properties
+ssl.keystore.type=PKCS12
+ssl.keystore.location=/etc/kafka/tls/kafka-identity/keystore.p12
+ssl.keystore.password=<同一密码>
+ssl.key.password=<同一密码>
+ssl.truststore.type=PKCS12
+ssl.truststore.location=/etc/kafka/tls/kafka-trust/truststore.p12
+ssl.truststore.password=<truststore 密码, passwordless 时省略>
+```
+
+应用挂载完整 output root, 读取根级 `keystore.p12` 或 `current/keystore.p12`. Kafka 2.7+ 也支持文件型 PEM, 但 `ssl.keystore.location` 需要一个同时包含 private key 和 full chain 的单个 PEM 文件; `output.combined-pem` 生成这个文件, 适合 Kafka 4.4+ 的 `ssl.keystore.type=PEM` 文件模式. PKCS12 继续用于旧 Kafka 或只认 JKS/PKCS12 的应用. Kafka 不会自动 watch keystore 文件; 证书更新后仍需 hook 执行 listener 级 `kafka-configs` 动态更新, 或重启 broker. 动态更新时 `ssl.keystore.location` 可以保持同一路径, 让 Kafka 重新加载文件.
+
+`status --json` 的 `derived-files` 会报告派生文件的 name, mode, kind, profile 和 passwordless, 不包含密码. 修改密码, profile, 文件名或 mode 会生成新的本地 release 并原子切换 `current`; 旧 release 按现有策略保留.
+
+### 合并 PEM 输出
+
+需要单文件 key + chain 的应用可以启用 `output.combined-pem`. identity target 在 activation 时从 `privkey.pem` 与 `fullchain.pem` 派生一个合并 PEM 文件:
+
+```yaml
+output:
+  root: /var/lib/pemcast/kafka
+  combined-pem:
+    name: identity.pem
+    mode: "0600"
+```
+
+默认 name `identity.pem`, mode `0600`. 文件内容是一个 PKCS#8 `PRIVATE KEY` 块后接完整证书链; 如果 bundle 里的私钥是 PKCS#1 或 SEC1 PEM, 生成时会规范化为 PKCS#8. 合并 PEM 不需要密码, 适合 Kafka 2.7+/4.4+ 的 `ssl.keystore.type=PEM` 文件模式和 HAProxy 等单文件消费者. trust target 不适用, 继续使用 `ca-bundle.pem`.
+
+Kafka 4.4+ 使用合并 PEM 时:
+
+```properties
+ssl.keystore.type=PEM
+ssl.keystore.location=/var/lib/pemcast/kafka/current/identity.pem
+ssl.truststore.type=PEM
+ssl.truststore.location=/var/lib/pemcast/kafka-trust/current/ca-bundle.pem
+```
+
+identity 和 trust 是两个 target, output root 不能重叠. Kafka 不会自动 watch 文件; 证书更新后仍需 hook 触发 listener 级 `kafka-configs` 动态更新, 或重启 broker.
+
+格式选择:
+
+| 格式 | 适用场景 |
+|---|---|
+| 分离 PEM (`fullchain.pem` + `privkey.pem`) | nginx, Incus 服务端, 大多数 TLS server |
+| 合并 PEM (`identity.pem`) | Kafka 4.4+, HAProxy 等需要单文件 key + chain 的消费者 |
+| PKCS12 | 旧 Kafka, 只认 JKS/PKCS12 的 Java 应用, 需要密码保护 keystore |
+| 浏览器 PKCS12 (`.pfx` / `.p12`) | Incus Web UI 客户端证书, 不是服务端输出 |
+
+Incus 服务端使用 `/var/lib/incus/server.crt` + `server.key` 分离 PEM, 不需要 PKCS12. 浏览器登录用的 `.pfx` 是客户端证书, 不属于 pemcast 服务端输出.
+
+Incus 服务端证书可以通过 hook 安装:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+install -m 0644 "${PEMCAST_CURRENT_DIR}/fullchain.pem" /var/lib/incus/server.crt
+install -m 0600 "${PEMCAST_CURRENT_DIR}/privkey.pem" /var/lib/incus/server.key
+incus admin update-certificate /var/lib/incus/server.crt /var/lib/incus/server.key
+```
+
+`update-certificate` 的参数是 `<cert.crt> <cert.key>`, standalone 用 `incus admin`, cluster 用 `incus cluster`:
+
+```bash
+incus cluster update-certificate /var/lib/incus/server.crt /var/lib/incus/server.key
+```
+
+也可以跳过 `install`, 直接传 pemcast 当前 release 的文件:
+
+```bash
+incus admin update-certificate \
+  "${PEMCAST_CURRENT_DIR}/fullchain.pem" \
+  "${PEMCAST_CURRENT_DIR}/privkey.pem"
+```
+
+浏览器客户端 `.pfx` 是独立的客户端身份流程, 不由这个 hook 生成.
+
 省略 `delete-policy` 时使用 `retain`. 省略 `validation` 时拒绝过期证书, 并要求剩余有效期至少 `336h`; 测试场景可显式缩短 `minimum-validity`. 过期证书没有配置开关.
 
 `tls-server` target 可以额外配置 `validation.server-names`, 要求 leaf 证书匹配列出的 DNS 名或 IP; 该字段只允许用于 `tls-server`:

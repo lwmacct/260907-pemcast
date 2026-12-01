@@ -15,6 +15,8 @@ import (
 	"github.com/lwmacct/260907-pemcast/internal/deploy"
 	"github.com/lwmacct/260907-pemcast/internal/etcdsource"
 	"github.com/lwmacct/260907-pemcast/internal/hook"
+	"github.com/lwmacct/260907-pemcast/internal/keystore"
+	"github.com/lwmacct/260907-pemcast/internal/pemstore"
 )
 
 // Source is the remote capability needed by the controller.
@@ -173,6 +175,19 @@ func (c *Controller) reconcile(
 		MinimumValidity: target.Validation.MinimumValidity, ServerNames: target.Validation.ServerNames,
 	}); err != nil {
 		return fmt.Errorf("validate target %q: %w", id, err)
+	}
+	if target.Output.PKCS12 != nil {
+		if err := keystore.Validate(material, keystore.Options{
+			Password: target.Output.PKCS12.Password,
+			Profile:  target.Output.PKCS12.Profile,
+		}); err != nil {
+			return fmt.Errorf("validate target %q PKCS12 output: %w", id, err)
+		}
+	}
+	if target.Output.CombinedPEM != nil {
+		if err := pemstore.Validate(material); err != nil {
+			return fmt.Errorf("validate target %q combined PEM output: %w", id, err)
+		}
 	}
 	c.recordValidity(target, generation, material)
 	if c.dryRun {

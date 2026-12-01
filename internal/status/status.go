@@ -14,12 +14,22 @@ type Report struct {
 }
 
 type TargetStatus struct {
-	ID         string                       `json:"id"`
-	Etcd       string                       `json:"etcd,omitempty"`
-	Type       string                       `json:"type"`
-	OutputRoot string                       `json:"output-root"`
-	Files      map[string]config.OutputFile `json:"files"`
-	Current    CurrentStatus                `json:"current"`
+	ID           string                       `json:"id"`
+	Etcd         string                       `json:"etcd,omitempty"`
+	Type         string                       `json:"type"`
+	OutputRoot   string                       `json:"output-root"`
+	Files        map[string]config.OutputFile `json:"files"`
+	DerivedFiles []DerivedFileStatus          `json:"derived-files"`
+	Current      CurrentStatus                `json:"current"`
+}
+
+// DerivedFileStatus reports derived public files without exposing passwords.
+type DerivedFileStatus struct {
+	Name         string          `json:"name"`
+	Mode         config.FileMode `json:"mode"`
+	Kind         string          `json:"kind"`
+	Profile      string          `json:"profile,omitempty"`
+	Passwordless bool            `json:"passwordless"`
 }
 
 type CurrentStatus struct {
@@ -35,13 +45,29 @@ func Build(cfg config.Config) Report {
 	deployer := deploy.New()
 
 	for _, target := range cfg.Agent.Targets {
+		derived := make([]DerivedFileStatus, 0, len(target.Output.OrderedDerivedFiles()))
+		for _, file := range target.Output.OrderedDerivedFiles() {
+			profile := file.Profile
+			passwordless := file.Password == ""
+			if passwordless {
+				profile = ""
+			}
+			derived = append(derived, DerivedFileStatus{
+				Name:         file.Name,
+				Mode:         file.Mode,
+				Kind:         file.Kind,
+				Profile:      profile,
+				Passwordless: passwordless,
+			})
+		}
 		item := TargetStatus{
-			ID:         target.ID,
-			Etcd:       target.Etcd,
-			Type:       target.Type,
-			OutputRoot: target.Output.Root,
-			Files:      target.Output.Files,
-			Current:    CurrentStatus{Status: "unknown"},
+			ID:           target.ID,
+			Etcd:         target.Etcd,
+			Type:         target.Type,
+			OutputRoot:   target.Output.Root,
+			Files:        target.Output.Files,
+			DerivedFiles: derived,
+			Current:      CurrentStatus{Status: "unknown"},
 		}
 		item.Current = inspectCurrent(deployer, target.Output)
 		report.Targets = append(report.Targets, item)

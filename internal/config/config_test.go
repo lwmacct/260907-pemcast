@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/urfave/cli/v3"
@@ -76,8 +78,34 @@ func TestSplitEtcdEndpoints(t *testing.T) {
 
 func TestExampleConfigHasRepresentativeTarget(t *testing.T) {
 	got := ExampleConfig().Agent.AllTargets()
-	if len(got) != 1 || got[0].ID != "nginx" {
+	if len(got) != 2 || got[0].ID != "nginx" || got[1].ID != "java-client" {
 		t.Fatalf("ExampleConfig() targets = %#v", got)
+	}
+	if got[1].Output.PKCS12 == nil {
+		t.Fatal("ExampleConfig() java-client target has no PKCS12 output")
+	}
+	if got[1].Output.CombinedPEM == nil {
+		t.Fatal("ExampleConfig() java-client target has no combined PEM output")
+	}
+	if err := ExampleConfig().Validate(); err != nil {
+		t.Fatalf("ExampleConfig().Validate() error = %v", err)
+	}
+}
+
+func TestPKCS12StringRedactsPassword(t *testing.T) {
+	pkcs12 := PKCS12{
+		Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret", Profile: PKCS12ProfileModern2023,
+	}
+	if rendered := fmt.Sprintf("%v %+v", pkcs12, pkcs12); strings.Contains(rendered, "secret") {
+		t.Fatalf("PKCS12 String() leaked password: %q", rendered)
+	}
+
+	derived := OrderedDerivedFile{
+		Name: "keystore.p12", Mode: FileMode("0600"), Kind: DerivedKindKeystore,
+		Password: "secret", Profile: PKCS12ProfileModern2023,
+	}
+	if rendered := fmt.Sprintf("%v %+v", derived, derived); strings.Contains(rendered, "secret") {
+		t.Fatalf("OrderedDerivedFile String() leaked password: %q", rendered)
 	}
 }
 

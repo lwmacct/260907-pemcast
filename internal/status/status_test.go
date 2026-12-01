@@ -77,3 +77,55 @@ func TestBuildReportsInvalidCurrent(t *testing.T) {
 	require.Equal(t, "invalid", report.Targets[0].Current.Status)
 	require.NotEmpty(t, report.Targets[0].Current.Error)
 }
+
+func TestBuildReportsDerivedFilesWithoutPassword(t *testing.T) {
+	cfg, _ := statusConfig(t)
+	cfg.Agent.Targets[0].Output.PKCS12 = &config.PKCS12{
+		Name: "keystore.p12", Mode: config.FileMode("0600"),
+		Password: "secret", Profile: config.PKCS12ProfileModern2023,
+	}
+
+	report := Build(cfg)
+	require.Len(t, report.Targets, 1)
+	require.Len(t, report.Targets[0].DerivedFiles, 1)
+	require.Equal(t, "keystore.p12", report.Targets[0].DerivedFiles[0].Name)
+	require.Equal(t, config.FileMode("0600"), report.Targets[0].DerivedFiles[0].Mode)
+	require.Equal(t, config.DerivedKindKeystore, report.Targets[0].DerivedFiles[0].Kind)
+	require.Equal(t, config.PKCS12ProfileModern2023, report.Targets[0].DerivedFiles[0].Profile)
+	require.False(t, report.Targets[0].DerivedFiles[0].Passwordless)
+
+	data, err := json.Marshal(report)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "secret")
+}
+
+func TestBuildReportsCombinedPEM(t *testing.T) {
+	cfg, _ := statusConfig(t)
+	cfg.Agent.Targets[0].Output.CombinedPEM = &config.CombinedPEM{
+		Name: "identity.pem", Mode: config.FileMode("0600"),
+	}
+
+	report := Build(cfg)
+	require.Len(t, report.Targets[0].DerivedFiles, 1)
+	require.Equal(t, "identity.pem", report.Targets[0].DerivedFiles[0].Name)
+	require.Equal(t, config.FileMode("0600"), report.Targets[0].DerivedFiles[0].Mode)
+	require.Equal(t, config.DerivedKindCombinedPEM, report.Targets[0].DerivedFiles[0].Kind)
+	require.Empty(t, report.Targets[0].DerivedFiles[0].Profile)
+	require.True(t, report.Targets[0].DerivedFiles[0].Passwordless)
+}
+
+func TestBuildReportsPasswordlessTruststore(t *testing.T) {
+	cfg, _ := statusConfig(t)
+	target := &cfg.Agent.Targets[0]
+	target.Type = bundle.TypeTrust
+	target.Output.Files = map[string]config.OutputFile{
+		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: config.FileMode("0644")},
+	}
+	target.Output.PKCS12 = &config.PKCS12{Name: "truststore.p12", Mode: config.FileMode("0644")}
+
+	report := Build(cfg)
+	require.Len(t, report.Targets[0].DerivedFiles, 1)
+	require.Equal(t, config.DerivedKindTruststore, report.Targets[0].DerivedFiles[0].Kind)
+	require.Empty(t, report.Targets[0].DerivedFiles[0].Profile)
+	require.True(t, report.Targets[0].DerivedFiles[0].Passwordless)
+}

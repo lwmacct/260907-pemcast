@@ -3,6 +3,8 @@ package deploy
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,11 +15,14 @@ import (
 
 	"github.com/lwmacct/260907-pemcast/internal/bundle"
 	"github.com/lwmacct/260907-pemcast/internal/config"
+	"github.com/lwmacct/260907-pemcast/internal/keystore"
+	"github.com/lwmacct/260907-pemcast/internal/pemstore"
 )
 
 const managedDirectory = ".pemcast"
 const stableLinkTmpSuffix = ".pemcast-tmp"
 const currentLinkName = "current"
+const derivationMarker = ".pemcast-derivation"
 
 // Result describes an active local release.
 type Result struct {
@@ -33,44 +38,160 @@ type Deployer struct{}
 
 func New() *Deployer { return &Deployer{} }
 
-// CurrentDigest reads the content identity stored in the selected release and
-// rejects a current path that is not a safely scoped managed symlink.
-func (d *Deployer) CurrentDigest(output config.Output) (string, error) {
+// ReleaseIdentity identifies the selected local release. Digest is the remote
+// bundle digest; Derivation is the content hash of derived files and is empty
+// for releases that contain only canonical bundle roles.
+type ReleaseIdentity struct {
+	Digest     string
+	Derivation string
+}
+
+// CurrentIdentity reads the content identity stored in the selected release
+// and rejects a current path that is not a safely scoped managed symlink.
+func (d *Deployer) CurrentIdentity(output config.Output) (ReleaseIdentity, error) {
 	linkPath := filepath.Join(output.Root, currentLinkName)
 	info, err := os.Lstat(linkPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return ReleaseIdentity{}, nil
 	}
 	if err != nil {
-		return "", err
+		return ReleaseIdentity{}, err
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
-		return "", fmt.Errorf("current path is not a symlink")
+		return ReleaseIdentity{}, fmt.Errorf("current path is not a symlink")
 	}
 	target, err := os.Readlink(linkPath)
 	if err != nil {
-		return "", err
+		return ReleaseIdentity{}, err
 	}
 	if filepath.IsAbs(target) || filepath.Clean(target) != target {
-		return "", fmt.Errorf("current symlink target %q must be clean and relative", target)
+		return ReleaseIdentity{}, fmt.Errorf("current symlink target %q must be clean and relative", target)
 	}
 	release, ok := managedReleaseTarget(target)
 	if !ok {
-		return "", fmt.Errorf("current symlink target %q is outside managed releases", target)
+		return ReleaseIdentity{}, fmt.Errorf("current symlink target %q is outside managed releases", target)
 	}
-	if !strings.HasPrefix(release, "sha256-") || release == "sha256-" || strings.ContainsAny(release, `/\`) {
-		return "", fmt.Errorf("current symlink target %q is not a content-addressed release", target)
+	digest, derivation, err := parseReleaseName(release)
+	if err != nil {
+		return ReleaseIdentity{}, fmt.Errorf("current symlink target %q: %w", target, err)
 	}
-	wantDigest := strings.TrimPrefix(release, "sha256-")
 	data, err := os.ReadFile(filepath.Join(linkPath, ".pemcast-digest"))
+	if err != nil {
+		return ReleaseIdentity{}, err
+	}
+	markerDigest := strings.TrimSpace(string(data))
+	if markerDigest == "" || markerDigest != digest {
+		return ReleaseIdentity{}, fmt.Errorf(
+			"current release digest %q does not match symlink release %q", markerDigest, digest,
+		)
+	}
+	if derivation != "" {
+		data, err = os.ReadFile(filepath.Join(linkPath, derivationMarker))
+		if err != nil {
+			return ReleaseIdentity{}, err
+		}
+		markerDerivation := strings.TrimSpace(string(data))
+		if markerDerivation != derivation {
+			return ReleaseIdentity{}, fmt.Errorf(
+				"current release derivation %q does not match symlink release %q",
+				markerDerivation, derivation,
+			)
+		}
+	}
+	return ReleaseIdentity{Digest: digest, Derivation: derivation}, nil
+}
+
+// CurrentDigest returns the remote bundle digest of the selected release.
+func (d *Deployer) CurrentDigest(output config.Output) (string, error) {
+	identity, err := d.CurrentIdentity(output)
 	if err != nil {
 		return "", err
 	}
-	digest := strings.TrimSpace(string(data))
-	if digest == "" || digest != wantDigest {
-		return "", fmt.Errorf("current release digest %q does not match symlink release %q", digest, wantDigest)
+	return identity.Digest, nil
+}
+
+func parseReleaseName(release string) (string, string, error) {
+	rest, ok := strings.CutPrefix(release, "sha256-")
+	if !ok || rest == "" || strings.ContainsAny(rest, `/\`) {
+		return "", "", fmt.Errorf("release name %q is not content-addressed", release)
 	}
-	return digest, nil
+	digest, derivation, hasDerivation := strings.Cut(rest, "-")
+	if !safeReleaseComponent(digest) {
+		return "", "", fmt.Errorf("release name %q has an invalid digest", release)
+	}
+	if !hasDerivation {
+		return digest, "", nil
+	}
+	if !safeReleaseComponent(derivation) {
+		return "", "", fmt.Errorf("release name %q has an invalid derivation", release)
+	}
+	return digest, derivation, nil
+}
+
+func safeReleaseComponent(value string) bool {
+	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, `/\`)
+}
+
+func releaseName(digest, derivation string) string {
+	if derivation == "" {
+		return "sha256-" + digest
+	}
+	return "sha256-" + digest + "-" + derivation
+}
+
+type releaseContent struct {
+	material   *bundle.Material
+	output     config.Output
+	derived    map[string][]byte
+	derivation string
+}
+
+func prepareRelease(material *bundle.Material, output config.Output) (*releaseContent, error) {
+	content := &releaseContent{
+		material: material, output: output, derived: make(map[string][]byte),
+	}
+	files := output.OrderedDerivedFiles()
+	for _, file := range files {
+		var data []byte
+		var err error
+		switch file.Kind {
+		case config.DerivedKindKeystore, config.DerivedKindTruststore:
+			seed := material.Digest + "\x00" + file.Kind + "\x00" + file.Password
+			data, err = keystore.Generate(material, keystore.Options{
+				Password: file.Password, Profile: file.Profile,
+			}, seed)
+		case config.DerivedKindCombinedPEM:
+			data, err = pemstore.Generate(material)
+		default:
+			return nil, fmt.Errorf("unsupported derived file kind %q", file.Kind)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("generate derived file %q: %w", file.Name, err)
+		}
+		content.derived[file.Name] = data
+	}
+	content.derivation = derivationDigest(files, content.derived)
+	return content, nil
+}
+
+func derivationDigest(files []config.OrderedDerivedFile, derived map[string][]byte) string {
+	if len(files) == 0 {
+		return ""
+	}
+	hasher := sha256.New()
+	for _, file := range files {
+		profile := file.Profile
+		if file.Password == "" {
+			profile = ""
+		}
+		_, _ = fmt.Fprintf(
+			hasher, "%s\x00%s\x00%s\x00%s\x00",
+			file.Kind, file.Name, file.Mode, profile,
+		)
+		_, _ = hasher.Write(derived[file.Name])
+		_, _ = hasher.Write([]byte{0})
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
 }
 
 // Activate writes a complete release and atomically replaces the current link.
@@ -78,18 +199,24 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 	if material == nil {
 		return Result{}, fmt.Errorf("bundle material is nil")
 	}
-	currentDigest, err := d.CurrentDigest(output)
+	identity, err := d.CurrentIdentity(output)
 	if err != nil {
-		return Result{}, fmt.Errorf("read active release digest: %w", err)
+		return Result{}, fmt.Errorf("read active release identity: %w", err)
 	}
 	previousGeneration := ""
-	if currentDigest != "" {
-		previousGeneration = bundle.Generation(currentDigest)
+	if identity.Digest != "" {
+		previousGeneration = bundle.Generation(identity.Digest)
 	}
 	currentDir := filepath.Join(output.Root, currentLinkName)
-	if currentDigest == material.Digest {
-		releaseDir := filepath.Join(output.Root, managedDirectory, "releases", "sha256-"+material.Digest)
-		if err := verifyRelease(releaseDir, material, output); err != nil {
+	content, err := prepareRelease(material, output)
+	if err != nil {
+		return Result{}, err
+	}
+	if identity.Digest == material.Digest && identity.Derivation == content.derivation {
+		releaseDir := filepath.Join(
+			output.Root, managedDirectory, "releases", releaseName(identity.Digest, identity.Derivation),
+		)
+		if err := verifyRelease(releaseDir, content); err != nil {
 			return Result{}, fmt.Errorf("verify active release: %w", err)
 		}
 		if err := updateStableLinks(output, false); err != nil {
@@ -97,24 +224,24 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 		}
 		return Result{PreviousGeneration: previousGeneration, CurrentDir: currentDir}, nil
 	}
-	changedFiles := changedPublicFiles(output, material)
+	changedFiles := changedPublicFiles(output, content)
 	managedRoot := filepath.Join(output.Root, managedDirectory)
 	releasesRoot := filepath.Join(managedRoot, "releases")
 	if err := os.MkdirAll(releasesRoot, config.DefaultDirectoryMode.Perm()); err != nil {
 		return Result{}, fmt.Errorf("create releases directory: %w", err)
 	}
-	releaseName := "sha256-" + material.Digest
-	releaseDir := filepath.Join(releasesRoot, releaseName)
-	if err := d.ensureRelease(releaseDir, material, output); err != nil {
+	name := releaseName(material.Digest, content.derivation)
+	releaseDir := filepath.Join(releasesRoot, name)
+	if err := d.ensureRelease(releaseDir, content); err != nil {
 		return Result{}, err
 	}
-	if err := switchSymlink(output.Root, currentLinkName, filepath.Join(managedDirectory, "releases", releaseName)); err != nil {
+	if err := switchSymlink(output.Root, currentLinkName, filepath.Join(managedDirectory, "releases", name)); err != nil {
 		return Result{}, fmt.Errorf("activate release: %w", err)
 	}
 	if err := updateStableLinks(output, true); err != nil {
 		return Result{}, fmt.Errorf("update stable links: %w", err)
 	}
-	if err := pruneReleases(releasesRoot, releaseName, config.DefaultRetainReleases); err != nil {
+	if err := pruneReleases(releasesRoot, name, config.DefaultRetainReleases); err != nil {
 		return Result{}, fmt.Errorf("prune old releases: %w", err)
 	}
 	return Result{
@@ -125,11 +252,17 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 
 // changedPublicFiles reports the root-level public aliases whose bytes differ
 // from the currently active release. It runs before the current symlink moves.
-func changedPublicFiles(output config.Output, material *bundle.Material) []string {
-	changed := make([]string, 0, len(output.Files))
+func changedPublicFiles(output config.Output, content *releaseContent) []string {
+	changed := make([]string, 0, len(output.Files)+len(content.derived))
 	for _, file := range output.OrderedFiles() {
 		current, err := os.ReadFile(filepath.Join(output.Root, currentLinkName, file.Remote))
-		if err != nil || !bytes.Equal(current, material.Files[file.Remote]) {
+		if err != nil || !bytes.Equal(current, content.material.Files[file.Remote]) {
+			changed = append(changed, file.Name)
+		}
+	}
+	for _, file := range output.OrderedDerivedFiles() {
+		current, err := os.ReadFile(filepath.Join(output.Root, currentLinkName, file.Name))
+		if err != nil || !bytes.Equal(current, content.derived[file.Name]) {
 			changed = append(changed, file.Name)
 		}
 	}
@@ -141,34 +274,49 @@ func changedPublicFiles(output config.Output, material *bundle.Material) []strin
 // text is unchanged, producing Create events for fsnotify consumers. An
 // unchanged generation only repairs missing or incorrect links.
 func updateStableLinks(output config.Output, force bool) error {
-	expected := make(map[string]struct{}, len(output.Files))
+	expected := make(map[string]struct{}, len(output.Files)+1)
 	for _, file := range output.OrderedFiles() {
+		expected[file.Name] = struct{}{}
+	}
+	for _, file := range output.OrderedDerivedFiles() {
 		expected[file.Name] = struct{}{}
 	}
 	if err := removeStaleManagedAliases(output.Root, expected); err != nil {
 		return err
 	}
 	for _, file := range output.OrderedFiles() {
-		linkPath := filepath.Join(output.Root, file.Name)
-		target := filepath.Join(currentLinkName, file.Remote)
-		if !force {
-			if existing, err := os.Readlink(linkPath); err == nil && existing == target {
-				continue
-			}
+		if err := updateStableLink(output.Root, file.Name, file.Remote, force); err != nil {
+			return err
 		}
-		if info, err := os.Lstat(linkPath); err == nil && info.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("public file %q is not a symlink", file.Name)
-		}
-		tmpPath := filepath.Join(output.Root, "."+file.Name+stableLinkTmpSuffix)
-		_ = os.Remove(tmpPath)
-		if err := os.Symlink(target, tmpPath); err != nil {
-			return fmt.Errorf("create stable link staging %q: %w", tmpPath, err)
-		}
-		if err := os.Rename(tmpPath, linkPath); err != nil {
-			return fmt.Errorf("activate stable link %q: %w", linkPath, err)
+	}
+	for _, file := range output.OrderedDerivedFiles() {
+		if err := updateStableLink(output.Root, file.Name, file.Name, force); err != nil {
+			return err
 		}
 	}
 	return syncDirectory(output.Root)
+}
+
+func updateStableLink(root, name, remote string, force bool) error {
+	linkPath := filepath.Join(root, name)
+	target := filepath.Join(currentLinkName, remote)
+	if !force {
+		if existing, err := os.Readlink(linkPath); err == nil && existing == target {
+			return nil
+		}
+	}
+	if info, err := os.Lstat(linkPath); err == nil && info.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("public file %q is not a symlink", name)
+	}
+	tmpPath := filepath.Join(root, "."+name+stableLinkTmpSuffix)
+	_ = os.Remove(tmpPath)
+	if err := os.Symlink(target, tmpPath); err != nil {
+		return fmt.Errorf("create stable link staging %q: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, linkPath); err != nil {
+		return fmt.Errorf("activate stable link %q: %w", linkPath, err)
+	}
+	return nil
 }
 
 func removeStaleManagedAliases(root string, expected map[string]struct{}) error {
@@ -222,9 +370,9 @@ func isManagedAliasTarget(target string) bool {
 	return found && (first == currentLinkName || first == managedDirectory)
 }
 
-func (d *Deployer) ensureRelease(releaseDir string, material *bundle.Material, output config.Output) error {
+func (d *Deployer) ensureRelease(releaseDir string, content *releaseContent) error {
 	if info, err := os.Lstat(releaseDir); err == nil && info.IsDir() {
-		return verifyRelease(releaseDir, material, output)
+		return verifyRelease(releaseDir, content)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -236,25 +384,46 @@ func (d *Deployer) ensureRelease(releaseDir string, material *bundle.Material, o
 	if err := os.Chmod(temporary, config.DefaultDirectoryMode.Perm()); err != nil {
 		return err
 	}
-	for _, file := range output.OrderedFiles() {
-		content, ok := material.Files[file.Remote]
+	for _, file := range content.output.OrderedFiles() {
+		data, ok := content.material.Files[file.Remote]
 		if !ok {
 			return fmt.Errorf("bundle file %q is missing", file.Remote)
 		}
 		destination := filepath.Join(temporary, file.Remote)
-		if err := writeReleaseFile(destination, content, file.Mode.Perm(), config.DefaultDirectoryMode.Perm()); err != nil {
+		if err := writeReleaseFile(destination, data, file.Mode.Perm(), config.DefaultDirectoryMode.Perm()); err != nil {
 			return fmt.Errorf("write release file %q: %w", file.Remote, err)
 		}
 	}
-	if err := writeReleaseFile(filepath.Join(temporary, ".pemcast-digest"), []byte(material.Digest+"\n"), 0o600, config.DefaultDirectoryMode.Perm()); err != nil {
+	for _, file := range content.output.OrderedDerivedFiles() {
+		data := content.derived[file.Name]
+		if len(data) == 0 {
+			return fmt.Errorf("derived file %q has no content", file.Name)
+		}
+		destination := filepath.Join(temporary, file.Name)
+		if err := writeReleaseFile(destination, data, file.Mode.Perm(), config.DefaultDirectoryMode.Perm()); err != nil {
+			return fmt.Errorf("write derived file %q: %w", file.Name, err)
+		}
+	}
+	if err := writeReleaseFile(
+		filepath.Join(temporary, ".pemcast-digest"),
+		[]byte(content.material.Digest+"\n"), 0o600, config.DefaultDirectoryMode.Perm(),
+	); err != nil {
 		return err
+	}
+	if content.derivation != "" {
+		if err := writeReleaseFile(
+			filepath.Join(temporary, derivationMarker),
+			[]byte(content.derivation+"\n"), 0o600, config.DefaultDirectoryMode.Perm(),
+		); err != nil {
+			return err
+		}
 	}
 	if err := syncDirectoryTree(temporary); err != nil {
 		return err
 	}
 	if err := os.Rename(temporary, releaseDir); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return verifyRelease(releaseDir, material, output)
+			return verifyRelease(releaseDir, content)
 		}
 		return fmt.Errorf("commit release directory: %w", err)
 	}
@@ -267,10 +436,12 @@ func managedReleaseTarget(target string) (string, bool) {
 	return release, ok && release != "." && release != ".."
 }
 
-func verifyRelease(releaseDir string, material *bundle.Material, output config.Output) error {
-	if material == nil {
+func verifyRelease(releaseDir string, content *releaseContent) error {
+	if content == nil || content.material == nil {
 		return fmt.Errorf("bundle material is nil")
 	}
+	material := content.material
+	output := content.output
 	digestPath := filepath.Join(releaseDir, ".pemcast-digest")
 	digestData, err := os.ReadFile(digestPath)
 	if err != nil {
@@ -316,6 +487,60 @@ func verifyRelease(releaseDir string, material *bundle.Material, output config.O
 		}
 		if info.Mode().Perm() != expected[relative] {
 			return fmt.Errorf("release file %q mode mismatch: got %o want %o", relative, info.Mode().Perm(), expected[relative])
+		}
+	}
+	for _, file := range output.OrderedDerivedFiles() {
+		relative := file.Name
+		if _, duplicate := expected[relative]; duplicate {
+			return fmt.Errorf("duplicate output role %q", file.Name)
+		}
+		mode := file.Mode.Perm()
+		if mode == 0 {
+			return fmt.Errorf("output file %q has zero mode", relative)
+		}
+		expected[relative] = mode
+		data := content.derived[relative]
+		if len(data) == 0 {
+			return fmt.Errorf("derived file %q has no content", relative)
+		}
+		path := filepath.Join(releaseDir, relative)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("stat release file %q: %w", relative, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("release file %q is not a regular file", relative)
+		}
+		actual, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read release file %q: %w", relative, err)
+		}
+		if !bytes.Equal(actual, data) {
+			return fmt.Errorf("release file %q content mismatch", relative)
+		}
+		if info.Mode().Perm() != expected[relative] {
+			return fmt.Errorf("release file %q mode mismatch: got %o want %o", relative, info.Mode().Perm(), expected[relative])
+		}
+	}
+	if content.derivation != "" {
+		expected[derivationMarker] = 0o600
+		derivationPath := filepath.Join(releaseDir, derivationMarker)
+		derivationData, err := os.ReadFile(derivationPath)
+		if err != nil {
+			return fmt.Errorf("read release derivation: %w", err)
+		}
+		if strings.TrimSpace(string(derivationData)) != content.derivation {
+			return fmt.Errorf(
+				"release derivation mismatch: got %q want %q",
+				strings.TrimSpace(string(derivationData)), content.derivation,
+			)
+		}
+		derivationInfo, err := os.Lstat(derivationPath)
+		if err != nil {
+			return fmt.Errorf("stat release derivation: %w", err)
+		}
+		if !derivationInfo.Mode().IsRegular() || derivationInfo.Mode().Perm() != 0o600 {
+			return fmt.Errorf("release derivation must be a regular file with mode 0600")
 		}
 	}
 

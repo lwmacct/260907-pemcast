@@ -47,6 +47,15 @@ const (
 	DefaultHookTimeout     = 30 * time.Second
 )
 
+const (
+	PKCS12ProfileModern2023 = "modern2023"
+	PKCS12ProfileLegacyDES  = "legacy-des"
+
+	DerivedKindKeystore    = "keystore"
+	DerivedKindTruststore  = "truststore"
+	DerivedKindCombinedPEM = "combined-pem"
+)
+
 // Config is grouped by CLI subcommand so cfgm can trim command prefixes.
 type Config struct {
 	Agent Agent `json:"agent" desc:"pemcast agent configuration"`
@@ -166,8 +175,10 @@ type Target struct {
 
 // Output configures release-directory deployment.
 type Output struct {
-	Root  string                `json:"root"           desc:"local certificate root directory"`
-	Files map[string]OutputFile `json:"files"                desc:"role-to-public-file overrides"`
+	Root        string                `json:"root"                   desc:"local certificate root directory"`
+	Files       map[string]OutputFile `json:"files"                  desc:"role-to-public-file overrides"`
+	PKCS12      *PKCS12               `json:"pkcs12"                 desc:"optional PKCS12 store derived at activation time"`
+	CombinedPEM *CombinedPEM          `json:"combined-pem"           desc:"optional identity-only combined PEM file with private key and full chain"`
 }
 
 // OutputFile configures the public name and mode for one bundle role.
@@ -176,12 +187,50 @@ type OutputFile struct {
 	Mode FileMode `json:"mode" desc:"octal file mode"`
 }
 
+// PKCS12 configures one store derived from the verified bundle. Identity
+// targets produce a keystore containing the private key and chain; trust
+// targets produce a truststore containing the CA certificates.
+type PKCS12 struct {
+	Name     string   `json:"name"     desc:"public PKCS12 file name in the output root"`
+	Mode     FileMode `json:"mode"     desc:"octal file mode"`
+	Password string   `json:"password" desc:"PKCS12 password; required for identity keystores, empty creates a passwordless truststore"`
+	Profile  string   `json:"profile"  desc:"encryption profile: modern2023 or legacy-des"`
+}
+
+// CombinedPEM configures one file containing the private key and the full
+// certificate chain. It is identity-only and carries no password.
+type CombinedPEM struct {
+	Name string   `json:"name" desc:"public combined PEM file name in the output root"`
+	Mode FileMode `json:"mode" desc:"octal file mode"`
+}
+
+// String keeps the local password out of accidental struct logging.
+func (p PKCS12) String() string {
+	return fmt.Sprintf("PKCS12{Name:%q, Mode:%q, Profile:%q}", p.Name, p.Mode, p.Profile)
+}
+
 // OrderedOutputFile is the canonical runtime view of one configured role.
 type OrderedOutputFile struct {
 	Role   string
 	Remote string
 	Name   string
 	Mode   FileMode
+}
+
+// OrderedDerivedFile is the canonical runtime view of one derived output.
+// Password is retained for deterministic generation and is never logged or
+// included in status reports.
+type OrderedDerivedFile struct {
+	Name     string
+	Mode     FileMode
+	Kind     string
+	Password string
+	Profile  string
+}
+
+// String keeps the local password out of accidental struct logging.
+func (f OrderedDerivedFile) String() string {
+	return fmt.Sprintf("OrderedDerivedFile{Name:%q, Mode:%q, Kind:%q, Profile:%q}", f.Name, f.Mode, f.Kind, f.Profile)
 }
 
 // OrderedFiles returns output files in notification-safe order: private key
@@ -202,6 +251,34 @@ func (o Output) OrderedFiles() []OrderedOutputFile {
 				Role: item.role, Remote: item.remote, Name: file.Name, Mode: file.Mode,
 			})
 		}
+	}
+	return files
+}
+
+// OrderedDerivedFiles returns derived files in release-write and alias order.
+// The PKCS12 kind is inferred from the target's role set: identity bundles
+// contain a private key, trust bundles do not. Combined PEM is identity-only.
+func (o Output) OrderedDerivedFiles() []OrderedDerivedFile {
+	files := make([]OrderedDerivedFile, 0, 2)
+	if o.PKCS12 != nil {
+		kind := DerivedKindKeystore
+		if _, ok := o.Files[bundle.RolePrivateKey]; !ok {
+			kind = DerivedKindTruststore
+		}
+		files = append(files, OrderedDerivedFile{
+			Name:     o.PKCS12.Name,
+			Mode:     o.PKCS12.Mode,
+			Kind:     kind,
+			Password: o.PKCS12.Password,
+			Profile:  o.PKCS12.Profile,
+		})
+	}
+	if o.CombinedPEM != nil {
+		files = append(files, OrderedDerivedFile{
+			Name: o.CombinedPEM.Name,
+			Mode: o.CombinedPEM.Mode,
+			Kind: DerivedKindCombinedPEM,
+		})
 	}
 	return files
 }
@@ -273,6 +350,35 @@ func ExampleConfig() Config {
 				Path: "/etc/pemcast/hooks/reload-nginx", Timeout: 30 * time.Second,
 			},
 		},
+		{
+			ID:           "java-client",
+			Etcd:         "default",
+			Type:         bundle.TypeTLSClient,
+			DeletePolicy: DefaultDeletePolicy,
+			Output: Output{
+				Root: "/var/lib/pemcast/java-client",
+				Files: map[string]OutputFile{
+					bundle.RoleCertificateChain: {Name: bundle.NameCertificateChain, Mode: FileMode("0644")},
+					bundle.RolePrivateKey:       {Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
+				},
+				PKCS12: &PKCS12{
+					Name:     "keystore.p12",
+					Mode:     FileMode("0600"),
+					Password: "replace-with-a-strong-password",
+					Profile:  PKCS12ProfileModern2023,
+				},
+				CombinedPEM: &CombinedPEM{
+					Name: "identity.pem",
+					Mode: FileMode("0600"),
+				},
+			},
+			Validation: Validation{
+				MinimumValidity: DefaultMinimumValidity,
+			},
+			Hook: Hook{
+				Path: "/etc/pemcast/hooks/reload-java-client", Timeout: 30 * time.Second,
+			},
+		},
 	}
 	return cfg
 }
@@ -304,6 +410,14 @@ func (t Target) Normalized() Target {
 		t.Hook.Timeout = DefaultHookTimeout
 	}
 	t.Output.Files = normalizeOutputFiles(t.Type, t.Output.Files)
+	if t.Output.PKCS12 != nil {
+		pkcs12 := t.Output.PKCS12.normalized(t.Type)
+		t.Output.PKCS12 = &pkcs12
+	}
+	if t.Output.CombinedPEM != nil {
+		combined := t.Output.CombinedPEM.normalized()
+		t.Output.CombinedPEM = &combined
+	}
 	return t
 }
 

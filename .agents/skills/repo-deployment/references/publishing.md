@@ -68,6 +68,8 @@ pemcast tools pack \
   --output-dir /secure/tmp/internal-ca-pack
 ```
 
+PKCS12 和合并 PEM 是 output 侧派生物, pack 不接受密码, 不生成 keystore/truststore, bundle 中也不包含这些派生文件. 需要文件型 store 时在 agent target 的 `output.pkcs12` 中配置; 需要单文件 key + chain 时在 `output.combined-pem` 中配置.
+
 ## 推荐 publish
 
 `pemcast publish` 复用指定 `agent.etcds[]` entry 的 endpoints, TLS 和 timeout. `--etcd-name` 必填, 不做 default 或第一个 entry 的隐式选择. 该 entry 的 `management-user` 直接作为管理凭据:

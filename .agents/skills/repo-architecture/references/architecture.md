@@ -206,7 +206,7 @@ release 先写入 staging directory, 内部固定使用协议 bundle 文件名�
 
 trust 的 role key 是 `ca-certificate`, 与 bundle role 一致; `ca-bundle.pem` 只是默认 public 文件名.
 
-deployer 为 output root 下每个 role 维护一个文件级 symlink:
+deployer 为 output root 下每个 role 和派生文件维护一个文件级 symlink:
 
 ```text
 /etc/nginx/tls/
@@ -219,6 +219,22 @@ deployer 为 output root 下每个 role 维护一个文件级 symlink:
 public name 必须是安全文件名, 不能使用子目录, `current` 或 `.pemcast`. 这保证每个 role 都具备同样的根级通知能力; 需要子目录布局的消费者应挂载到自己的 output root, 或配置独立 target.
 
 配置改名后, 部署器只清理确认指向 `current/...` 或 `.pemcast/...` 的旧受管 alias. output root 中出现其他非受管文件时激活失败, 不做猜测性删除.
+
+### 派生 PKCS12 和合并 PEM 输出
+
+`output.pkcs12` 和 `output.combined-pem` 是 activation 时的本地派生文件, 不是 bundle role, 不改变 v6 协议. identity target 从 `privkey.pem` 与 `fullchain.pem` 生成 keystore 或合并 PEM; trust target 从 `ca-bundle.pem` 生成 truststore. bundle, generation, etcd value 和 pack/publish 流程保持 PEM-only.
+
+密码只来自本机配置, 不写入 etcd, bundle, release marker, hook event 或 status. identity keystore 必须配置非空密码; trust target 的空密码生成 passwordless truststore. `profile` 默认 `modern2023`, 使用 PBES2 + PBKDF2-HMAC-SHA256 + AES-256-CBC, Java 12+ 和 OpenSSL 1.1.1+ 可读; `legacy-des` 用于旧 Java, 使用 3DES/SHA-1, 兼容性更好但更弱. PKCS12 编码库不支持 Ed25519 私钥, 配置了 `output.pkcs12` 的 Ed25519 target 会在 dry-run 阶段失败.
+
+`output.combined-pem` 只适用于 identity target. 它把私钥规范化为 PKCS#8, 再把 `PRIVATE KEY` 块和完整证书链合并到默认 `identity.pem` mode `0600`; 不需要密码. 它适合 Kafka 2.7+/4.4+ 的文件型 PEM 和 HAProxy 等单文件消费者.
+
+PKCS12 派生文件使用确定性的 salt/IV 流, seed 由 bundle digest, store kind 和密码组成; 合并 PEM 是确定性的 PEM 拼接. 相同 bundle 和配置产生完全相同的派生 bytes, 因此 release 可以继续做 byte-for-byte 校验. 本地 release identity 由 bundle digest 和派生文件内容/metadata 共同决定:
+
+```text
+sha256-<bundle-digest>[-<derivation-digest>]
+```
+
+没有派生文件时保持 `sha256-<bundle-digest>`, 与旧 release 兼容. 有派生文件时 release 目录带 derivation 后缀, 内部写 `.pemcast-derivation` marker. 修改密码, profile, 文件名, mode 或合并 PEM 配置会创建新的 immutable release, 旧 release 按现有策略保留和 prune, `current` 原子切换. 派生文件同样获得根级 symlink, 本地 release 变化时强制替换以产生 fsnotify Create 事件, 内容变化时出现在 hook 的 `changed-files` 中.
 
 消费者按自身重载机制选择路径:
 
@@ -267,6 +283,8 @@ hook event 的 `previous-generation` 是切换前的 active generation, 首次�
 - `internal/seed`: 从已验证 v6 pack 离线构建本地 release 的首装与显式救援命令.
 - `internal/reconcile`: orchestration, lock, concurrency 和 hook retry.
 - `internal/deploy`: output root lock, release 完整性, 原子 symlink, prune 和 fsync.
+- `internal/keystore`: 从已校验 PEM 派生确定性 PKCS12 keystore/truststore, 并回读校验.
+- `internal/pemstore`: 从已校验 identity PEM 派生 PKCS#8 私钥 + 完整链的合并 PEM, 并校验 key/cert 匹配.
 - `internal/hook`: process group, 环境边界, 输出限额和 event schema.
 - `internal/status`: 只读本地 target 状态.
 - `.agents/skills/repo-deployment/scripts/publish-v6.sh`: 手动 etcdctl staged publication fallback.

@@ -53,6 +53,12 @@ agent:
             name: "tls.key" # public file name in the output root
             mode: "0600" # octal file mode
 
+        # optional PKCS12 store derived at activation time
+        pkcs12: null
+
+        # optional identity-only combined PEM file with private key and full chain
+        combined-pem: null
+
       # TLS material validation configuration
       validation:
         minimum-validity: 336h0m0s # minimum required remaining certificate validity
@@ -63,6 +69,53 @@ agent:
       # post-activation hook configuration
       hook:
         path: "/etc/pemcast/hooks/reload-nginx" # post-activation executable path
+
+        # post-activation executable arguments
+        args: []
+        timeout: 30s # hook execution timeout
+
+        # existing environment variable names explicitly passed to the hook
+        pass-environment: []
+    - id: "java-client" # target identifier and remote active-pointer name
+      etcd: "default" # agent.etcds name owning this target
+      type: "tls-client" # certificate bundle type: tls-server, tls-client, or trust
+      delete-policy: "retain" # action when the active pointer is deleted: retain or fail
+
+      # local release directory configuration
+      output:
+        root: "/var/lib/pemcast/java-client" # local certificate root directory
+
+        # role-to-public-file overrides
+        files:
+          certificate-chain:
+            name: "fullchain.pem" # public file name in the output root
+            mode: "0644" # octal file mode
+          private-key:
+            name: "privkey.pem" # public file name in the output root
+            mode: "0600" # octal file mode
+
+        # optional PKCS12 store derived at activation time
+        pkcs12:
+          name: "keystore.p12" # public PKCS12 file name in the output root
+          mode: "0600" # octal file mode
+          password: "replace-with-a-strong-password" # PKCS12 password; required for identity keystores, empty creates a passwordless truststore
+          profile: "modern2023" # encryption profile: modern2023 or legacy-des
+
+        # optional identity-only combined PEM file with private key and full chain
+        combined-pem:
+          name: "identity.pem" # public combined PEM file name in the output root
+          mode: "0600" # octal file mode
+
+      # TLS material validation configuration
+      validation:
+        minimum-validity: 336h0m0s # minimum required remaining certificate validity
+
+        # required DNS names or IP addresses for tls-server targets
+        server-names: []
+
+      # post-activation hook configuration
+      hook:
+        path: "/etc/pemcast/hooks/reload-java-client" # post-activation executable path
 
         # post-activation executable arguments
         args: []

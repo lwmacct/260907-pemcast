@@ -22,6 +22,7 @@ flowchart TD
 - 本地原子切换: release 目录加 `current` symlink, 应用读取稳定路径.
 - 单进程多 tenant: 多个 etcd source 共享一个 agent.
 - 显式运维命令: pack, publish, prune, upgrade, seed, status 都支持 dry-run 或只读检查.
+- 可选派生输出: PKCS12 keystore/truststore 或 identity 合并 PEM, 不改 v6 bundle 协议.
 
 ## 快速上手
 
@@ -51,6 +52,56 @@ agent:
 ```
 
 hook 可选; 省略时只更新文件, 不执行服务重载. `config example` 生成的文件包含全部可选字段和注释.
+
+需要文件型 keystore 的应用, 例如旧 Kafka 或只认 JKS/PKCS12 的 Java 应用, 可以在 output 中启用 PKCS12:
+
+```yaml
+output:
+  root: /var/lib/pemcast/app
+  pkcs12:
+    name: keystore.p12
+    mode: "0600"
+    password: "replace-with-a-strong-password"
+    profile: modern2023
+```
+
+identity target 生成包含私钥和证书链的 keystore; trust target 生成只含 CA 的 truststore. 密码只存在本机配置, 不进入 etcd bundle, status 和 hook event. 生产环境建议通过 cfgm 的 `${VAR}` 从部署环境注入, 变量名由部署方决定.
+
+需要单文件 key + chain 的应用, 例如 Kafka 4.4+, 可以启用合并 PEM:
+
+```yaml
+output:
+  root: /var/lib/pemcast/app
+  combined-pem:
+    name: identity.pem
+    mode: "0600"
+```
+
+identity target 生成 `identity.pem`, 内容是 PKCS#8 私钥 + full chain, 无密码. trust target 不适用, 继续使用 `ca-bundle.pem`.
+
+Kafka 2.7+ 支持文件型 PEM, 但 `ssl.keystore.location` 需要一个同时包含 private key 和 full chain 的单个 PEM 文件. `combined-pem` 正好生成这个文件, 适合 Kafka 4.4+ 的 `ssl.keystore.type=PEM` 文件模式; 如果不需要密码, 优先使用合并 PEM. PKCS12 继续用于旧 Kafka 或只认 JKS/PKCS12 的应用.
+
+Kafka 4.4+ 使用合并 PEM 时:
+
+```properties
+ssl.keystore.type=PEM
+ssl.keystore.location=/var/lib/pemcast/app/current/identity.pem
+ssl.truststore.type=PEM
+ssl.truststore.location=/var/lib/pemcast/trust/current/ca-bundle.pem
+```
+
+identity 和 trust 是两个 target, output root 不能重叠.
+
+格式选择:
+
+| 格式 | 适用场景 |
+|---|---|
+| 分离 PEM (`fullchain.pem` + `privkey.pem`) | nginx, Incus 服务端, 大多数 TLS server |
+| 合并 PEM (`identity.pem`) | Kafka 4.4+, HAProxy 等需要单文件 key + chain 的消费者 |
+| PKCS12 | 旧 Kafka, 只认 JKS/PKCS12 的 Java 应用, 需要密码保护 keystore |
+| 浏览器 PKCS12 (`.pfx` / `.p12`) | Incus Web UI 客户端证书, 不是服务端输出 |
+
+Incus 服务端使用 `/var/lib/incus/server.crt` + `server.key` 分离 PEM, 不需要 PKCS12. 浏览器登录用的 `.pfx` 是客户端证书, 不属于 pemcast 服务端输出.
 
 本地打包并发布:
 

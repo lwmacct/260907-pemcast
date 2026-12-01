@@ -41,7 +41,7 @@ func (t Target) Validate() error {
 		if !safeBundleName(file.Name) {
 			return fmt.Errorf("output.files[%s].name must be a safe file name", role)
 		}
-		if file.Name == DefaultCurrentLink || file.Name == ".pemcast" {
+		if reservedOutputName(file.Name) {
 			return fmt.Errorf("output.files[%s].name %q is reserved", role, file.Name)
 		}
 		if err := file.Mode.validate(); err != nil {
@@ -54,6 +54,32 @@ func (t Target) Validate() error {
 			return fmt.Errorf("output file name %q is duplicated", file.Name)
 		}
 		names[file.Name] = struct{}{}
+	}
+	if t.Output.PKCS12 != nil {
+		pkcs12 := t.Output.PKCS12.normalized(t.Type)
+		if err := pkcs12.validate(t.Type); err != nil {
+			return fmt.Errorf("output.pkcs12: %w", err)
+		}
+		if _, exists := names[pkcs12.Name]; exists {
+			return fmt.Errorf("output file name %q is duplicated", pkcs12.Name)
+		}
+		if _, exists := outputRemoteNames(t.Output.Files)[pkcs12.Name]; exists {
+			return fmt.Errorf("output file name %q is reserved for a bundle role", pkcs12.Name)
+		}
+		names[pkcs12.Name] = struct{}{}
+	}
+	if t.Output.CombinedPEM != nil {
+		combined := t.Output.CombinedPEM.normalized()
+		if err := combined.validate(t.Type); err != nil {
+			return fmt.Errorf("output.combined-pem: %w", err)
+		}
+		if _, exists := names[combined.Name]; exists {
+			return fmt.Errorf("output file name %q is duplicated", combined.Name)
+		}
+		if _, exists := outputRemoteNames(t.Output.Files)[combined.Name]; exists {
+			return fmt.Errorf("output file name %q is reserved for a bundle role", combined.Name)
+		}
+		names[combined.Name] = struct{}{}
 	}
 	if t.Validation.MinimumValidity <= 0 {
 		return fmt.Errorf("validation.minimum-validity must be positive")
@@ -87,6 +113,110 @@ func (t Target) Validate() error {
 
 func validBundleType(value string) bool {
 	return value == bundle.TypeTLSServer || value == bundle.TypeTLSClient || value == bundle.TypeTrust
+}
+
+func reservedOutputName(name string) bool {
+	switch name {
+	case DefaultCurrentLink, ".pemcast", ".pemcast-digest", ".pemcast-derivation":
+		return true
+	default:
+		return false
+	}
+}
+
+func outputRemoteNames(files map[string]OutputFile) map[string]struct{} {
+	names := make(map[string]struct{}, len(files))
+	for role := range files {
+		switch role {
+		case bundle.RoleCertificateChain:
+			names[bundle.NameCertificateChain] = struct{}{}
+		case bundle.RolePrivateKey:
+			names[bundle.NamePrivateKey] = struct{}{}
+		case bundle.RoleCACertificate:
+			names[bundle.NameCABundle] = struct{}{}
+		}
+	}
+	return names
+}
+
+func (p PKCS12) normalized(bundleType string) PKCS12 {
+	if p.Name == "" {
+		p.Name = defaultPKCS12Name(bundleType)
+	}
+	if p.Mode == "" {
+		p.Mode = defaultPKCS12Mode(bundleType)
+	}
+	if p.Profile == "" {
+		p.Profile = PKCS12ProfileModern2023
+	}
+	return p
+}
+
+func (p CombinedPEM) normalized() CombinedPEM {
+	if p.Name == "" {
+		p.Name = "identity.pem"
+	}
+	if p.Mode == "" {
+		p.Mode = FileMode("0600")
+	}
+	return p
+}
+
+func (p PKCS12) validate(bundleType string) error {
+	if !safeBundleName(p.Name) {
+		return fmt.Errorf("name must be a safe file name")
+	}
+	if reservedOutputName(p.Name) {
+		return fmt.Errorf("name %q is reserved", p.Name)
+	}
+	if err := p.Mode.validate(); err != nil {
+		return fmt.Errorf("mode is invalid: %w", err)
+	}
+	if p.Mode.Perm() == 0 {
+		return fmt.Errorf("mode must not be zero")
+	}
+	switch p.Profile {
+	case PKCS12ProfileModern2023, PKCS12ProfileLegacyDES:
+	default:
+		return fmt.Errorf("profile must be %q or %q", PKCS12ProfileModern2023, PKCS12ProfileLegacyDES)
+	}
+	if bundleType != bundle.TypeTrust && p.Password == "" {
+		return fmt.Errorf("password is required for %s targets", bundleType)
+	}
+	return nil
+}
+
+func (p CombinedPEM) validate(bundleType string) error {
+	if bundleType == bundle.TypeTrust {
+		return fmt.Errorf("combined-pem is only valid for identity targets")
+	}
+	if !safeBundleName(p.Name) {
+		return fmt.Errorf("name must be a safe file name")
+	}
+	if reservedOutputName(p.Name) {
+		return fmt.Errorf("name %q is reserved", p.Name)
+	}
+	if err := p.Mode.validate(); err != nil {
+		return fmt.Errorf("mode is invalid: %w", err)
+	}
+	if p.Mode.Perm() == 0 {
+		return fmt.Errorf("mode must not be zero")
+	}
+	return nil
+}
+
+func defaultPKCS12Name(bundleType string) string {
+	if bundleType == bundle.TypeTrust {
+		return "truststore.p12"
+	}
+	return "keystore.p12"
+}
+
+func defaultPKCS12Mode(bundleType string) FileMode {
+	if bundleType == bundle.TypeTrust {
+		return FileMode("0644")
+	}
+	return FileMode("0600")
 }
 
 func expectedOutputRoles(bundleType string) map[string]struct{} {

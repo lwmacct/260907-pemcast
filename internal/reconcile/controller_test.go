@@ -257,6 +257,62 @@ func TestReconcileDryRunDoesNotWrite(t *testing.T) {
 
 }
 
+func TestReconcileDryRunRejectsUnsupportedPKCS12Key(t *testing.T) {
+	source := &fakeSource{material: testMaterial(t, "digest")}
+	deployer := &fakeDeployer{}
+	hooks := &fakeHookRunner{}
+	target := testTarget("nginx")
+	target.Output.PKCS12 = &config.PKCS12{
+		Name: "keystore.p12", Mode: config.FileMode("0600"),
+		Password: "secret", Profile: config.PKCS12ProfileModern2023,
+	}
+	cfg := testControllerConfig(target)
+	cfg.DryRun = true
+	controller := newTestController(source, deployer, hooks, cfg)
+
+	err := controller.Reconcile(t.Context(), "nginx", "generation-1", 42)
+	require.ErrorContains(t, err, "PKCS12")
+	require.Zero(t, deployer.count())
+	require.Zero(t, hooks.count())
+}
+
+func TestReconcileDryRunAcceptsCombinedPEM(t *testing.T) {
+	source := &fakeSource{material: testMaterial(t, "digest")}
+	deployer := &fakeDeployer{}
+	hooks := &fakeHookRunner{}
+	target := testTarget("nginx")
+	target.Output.CombinedPEM = &config.CombinedPEM{
+		Name: "identity.pem", Mode: config.FileMode("0600"),
+	}
+	cfg := testControllerConfig(target)
+	cfg.DryRun = true
+	controller := newTestController(source, deployer, hooks, cfg)
+
+	require.NoError(t, controller.Reconcile(t.Context(), "nginx", "generation-1", 42))
+	require.Zero(t, deployer.count())
+	require.Zero(t, hooks.count())
+}
+
+func TestReconcileDryRunRejectsInvalidCombinedPEM(t *testing.T) {
+	material := testMaterial(t, "digest")
+	material.Files[bundle.NamePrivateKey] = nil
+	source := &fakeSource{material: material}
+	deployer := &fakeDeployer{}
+	hooks := &fakeHookRunner{}
+	target := testTarget("nginx")
+	target.Output.CombinedPEM = &config.CombinedPEM{
+		Name: "identity.pem", Mode: config.FileMode("0600"),
+	}
+	cfg := testControllerConfig(target)
+	cfg.DryRun = true
+	controller := newTestController(source, deployer, hooks, cfg)
+
+	err := controller.Reconcile(t.Context(), "nginx", "generation-1", 42)
+	require.ErrorContains(t, err, "combined PEM")
+	require.Zero(t, deployer.count())
+	require.Zero(t, hooks.count())
+}
+
 func TestReconcileChangedDigestRunsHookAndSavesState(t *testing.T) {
 	source := &fakeSource{material: testMaterial(t, "digest")}
 	deployer := &fakeDeployer{result: deploy.Result{

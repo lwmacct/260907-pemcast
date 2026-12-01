@@ -78,3 +78,22 @@ jobs:
           bash scripts/integration-etcd-seed.sh
           bash scripts/integration-etcd-upgrade.sh
           bash scripts/integration-etcd-prune.sh
+
+  pkcs12-java:
+    name: PKCS12 Java compatibility
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.0
+
+      - name: Setup Go
+        uses: actions/setup-go@v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Verify PKCS12 with Java
+        run: bash scripts/verify-pkcs12-java.sh

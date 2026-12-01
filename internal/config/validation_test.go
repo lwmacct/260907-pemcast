@@ -112,6 +112,10 @@ func TestValidateRejectsUnsafeOrDuplicatedOutputFileNames(t *testing.T) {
 	cfg.Agent.Targets[0].Output.Files["private-key"] = file
 	require.ErrorContains(t, cfg.Validate(), "reserved")
 
+	file.Name = ".pemcast-digest"
+	cfg.Agent.Targets[0].Output.Files["private-key"] = file
+	require.ErrorContains(t, cfg.Validate(), "reserved")
+
 	file.Name = "nested/key.pem"
 	cfg.Agent.Targets[0].Output.Files["private-key"] = file
 	require.ErrorContains(t, cfg.Validate(), "safe file name")
@@ -124,6 +128,226 @@ func TestValidateRejectsInvalidOutputFileMode(t *testing.T) {
 	target.Output.Files["private-key"] = file
 	cfg := singleSourceConfig(target)
 	require.ErrorContains(t, cfg.Validate(), "mode is invalid")
+}
+
+func TestValidatePKCS12AppliesIdentityDefaults(t *testing.T) {
+	target := validTarget("client", filepath.Join(t.TempDir(), "client"))
+	target.Type = bundle.TypeTLSClient
+	target.Output.PKCS12 = &PKCS12{Password: "secret"}
+	cfg := singleSourceConfig(target)
+
+	require.NoError(t, cfg.Validate())
+	pkcs12 := cfg.Normalized().Agent.Targets[0].Output.PKCS12
+	require.Equal(t, "keystore.p12", pkcs12.Name)
+	require.Equal(t, FileMode("0600"), pkcs12.Mode)
+	require.Equal(t, PKCS12ProfileModern2023, pkcs12.Profile)
+}
+
+func TestValidatePKCS12TrustAllowsPasswordless(t *testing.T) {
+	target := validTarget("trust", filepath.Join(t.TempDir(), "trust"))
+	target.Type = bundle.TypeTrust
+	target.Output.Files = map[string]OutputFile{
+		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: FileMode("0644")},
+	}
+	target.Output.PKCS12 = &PKCS12{}
+	cfg := singleSourceConfig(target)
+
+	require.NoError(t, cfg.Validate())
+	pkcs12 := cfg.Normalized().Agent.Targets[0].Output.PKCS12
+	require.Equal(t, "truststore.p12", pkcs12.Name)
+	require.Equal(t, FileMode("0644"), pkcs12.Mode)
+	require.Equal(t, DerivedKindTruststore, target.Output.OrderedDerivedFiles()[0].Kind)
+}
+
+func TestValidateCombinedPEMAppliesIdentityDefaults(t *testing.T) {
+	target := validTarget("client", filepath.Join(t.TempDir(), "client"))
+	target.Type = bundle.TypeTLSClient
+	target.Output.CombinedPEM = &CombinedPEM{}
+	cfg := singleSourceConfig(target)
+
+	require.NoError(t, cfg.Validate())
+	combined := cfg.Normalized().Agent.Targets[0].Output.CombinedPEM
+	require.Equal(t, "identity.pem", combined.Name)
+	require.Equal(t, FileMode("0600"), combined.Mode)
+	require.Equal(t, DerivedKindCombinedPEM, target.Output.OrderedDerivedFiles()[0].Kind)
+}
+
+func TestValidateRejectsCombinedPEMOnTrust(t *testing.T) {
+	target := validTarget("trust", filepath.Join(t.TempDir(), "trust"))
+	target.Type = bundle.TypeTrust
+	target.Output.Files = map[string]OutputFile{
+		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: FileMode("0644")},
+	}
+	target.Output.CombinedPEM = &CombinedPEM{Name: "identity.pem", Mode: FileMode("0600")}
+	cfg := singleSourceConfig(target)
+
+	require.ErrorContains(t, cfg.Validate(), "only valid for identity")
+}
+
+func TestValidateRejectsInvalidCombinedPEM(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(target *Target)
+		message string
+	}{
+		{
+			name: "duplicate role name",
+			mutate: func(target *Target) {
+				target.Output.CombinedPEM = &CombinedPEM{
+					Name: bundle.NamePrivateKey, Mode: FileMode("0600"),
+				}
+			},
+			message: "duplicated",
+		},
+		{
+			name: "reserved name",
+			mutate: func(target *Target) {
+				target.Output.CombinedPEM = &CombinedPEM{
+					Name: DefaultCurrentLink, Mode: FileMode("0600"),
+				}
+			},
+			message: "reserved",
+		},
+		{
+			name: "unsafe name",
+			mutate: func(target *Target) {
+				target.Output.CombinedPEM = &CombinedPEM{
+					Name: "nested/identity.pem", Mode: FileMode("0600"),
+				}
+			},
+			message: "safe file name",
+		},
+		{
+			name: "zero mode",
+			mutate: func(target *Target) {
+				target.Output.CombinedPEM = &CombinedPEM{
+					Name: "identity.pem", Mode: FileMode("0000"),
+				}
+			},
+			message: "must not be zero",
+		},
+		{
+			name: "duplicate with PKCS12",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "identity.pem", Mode: FileMode("0600"), Password: "secret",
+				}
+				target.Output.CombinedPEM = &CombinedPEM{
+					Name: "identity.pem", Mode: FileMode("0600"),
+				}
+			},
+			message: "duplicated",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			target := validTarget("client", filepath.Join(t.TempDir(), "client"))
+			test.mutate(&target)
+			cfg := singleSourceConfig(target)
+			require.ErrorContains(t, cfg.Validate(), test.message)
+		})
+	}
+}
+
+func TestValidateRejectsInvalidPKCS12(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(target *Target)
+		message string
+	}{
+		{
+			name: "identity password required",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{Name: "keystore.p12", Mode: FileMode("0600")}
+			},
+			message: "password is required",
+		},
+		{
+			name: "invalid profile",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret", Profile: "legacy-rc2",
+				}
+			},
+			message: "profile must be",
+		},
+		{
+			name: "duplicate role name",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: bundle.NamePrivateKey, Mode: FileMode("0600"), Password: "secret",
+				}
+			},
+			message: "duplicated",
+		},
+		{
+			name: "remote role name collision",
+			mutate: func(target *Target) {
+				certificate := target.Output.Files["certificate-chain"]
+				certificate.Name = "tls.crt"
+				target.Output.Files["certificate-chain"] = certificate
+				target.Output.PKCS12 = &PKCS12{
+					Name: bundle.NameCertificateChain, Mode: FileMode("0600"), Password: "secret",
+				}
+			},
+			message: "reserved for a bundle role",
+		},
+		{
+			name: "reserved name",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: DefaultCurrentLink, Mode: FileMode("0600"), Password: "secret",
+				}
+			},
+			message: "reserved",
+		},
+		{
+			name: "reserved digest marker",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: ".pemcast-digest", Mode: FileMode("0600"), Password: "secret",
+				}
+			},
+			message: "reserved",
+		},
+		{
+			name: "reserved derivation marker",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: ".pemcast-derivation", Mode: FileMode("0600"), Password: "secret",
+				}
+			},
+			message: "reserved",
+		},
+		{
+			name: "unsafe name",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "nested/keystore.p12", Mode: FileMode("0600"), Password: "secret",
+				}
+			},
+			message: "safe file name",
+		},
+		{
+			name: "zero mode",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0000"), Password: "secret",
+				}
+			},
+			message: "must not be zero",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			target := validTarget("client", filepath.Join(t.TempDir(), "client"))
+			test.mutate(&target)
+			cfg := singleSourceConfig(target)
+			require.ErrorContains(t, cfg.Validate(), test.message)
+		})
+	}
 }
 
 func TestValidateRejectsEmptyEtcdEndpointElement(t *testing.T) {
