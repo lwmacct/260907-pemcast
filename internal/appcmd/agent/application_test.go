@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -23,7 +24,10 @@ func dryRunConfig(t *testing.T) config.Config {
 	cfg.Agent.Etcds[0].Endpoints = "http://127.0.0.1:1"
 	cfg.Agent.Etcds[0].DialTimeout = 10 * time.Millisecond
 	cfg.Agent.Etcds[0].RequestTimeout = 10 * time.Millisecond
-	cfg.Agent.Targets[0].Output.Root = filepath.Join(t.TempDir(), "tls")
+	_root := t.TempDir()
+	for _i := range cfg.Agent.Targets {
+		cfg.Agent.Targets[_i].Output.Root = filepath.Join(_root, fmt.Sprintf("target-%d", _i))
+	}
 	return cfg
 }
 
