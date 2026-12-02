@@ -63,13 +63,16 @@ func (t Target) Validate() error {
 		if err := pkcs12.validate(t.Type); err != nil {
 			return fmt.Errorf("output.pkcs12: %w", err)
 		}
-		if _, exists := names[pkcs12.Name]; exists {
-			return fmt.Errorf("output file name %q is duplicated", pkcs12.Name)
+		remoteNames := outputRemoteNames(t.Output.Files)
+		for _, name := range pkcs12.outputNames() {
+			if _, exists := names[name]; exists {
+				return fmt.Errorf("output file name %q is duplicated", name)
+			}
+			if _, exists := remoteNames[name]; exists {
+				return fmt.Errorf("output file name %q is reserved for a bundle role", name)
+			}
+			names[name] = struct{}{}
 		}
-		if _, exists := outputRemoteNames(t.Output.Files)[pkcs12.Name]; exists {
-			return fmt.Errorf("output file name %q is reserved for a bundle role", pkcs12.Name)
-		}
-		names[pkcs12.Name] = struct{}{}
 	}
 	if t.Output.CombinedPEM != nil {
 		combined := t.Output.CombinedPEM.normalized()
@@ -152,6 +155,20 @@ func (p PKCS12) normalized(bundleType string) PKCS12 {
 	if p.Profile == "" {
 		p.Profile = PKCS12ProfileModern2023
 	}
+	if p.PasswordFile != nil {
+		passwordFile := *p.PasswordFile
+		if passwordFile.Mode == "" {
+			passwordFile.Mode = FileMode("0600")
+		}
+		p.PasswordFile = &passwordFile
+	}
+	if p.KeyPasswordFile != nil {
+		keyPasswordFile := *p.KeyPasswordFile
+		if keyPasswordFile.Mode == "" {
+			keyPasswordFile.Mode = FileMode("0600")
+		}
+		p.KeyPasswordFile = &keyPasswordFile
+	}
 	return p
 }
 
@@ -185,6 +202,50 @@ func (p PKCS12) validate(bundleType string) error {
 	}
 	if bundleType != bundle.TypeTrust && p.Password == "" {
 		return fmt.Errorf("password is required for %s targets", bundleType)
+	}
+	if bundleType == bundle.TypeTrust && (p.PasswordFile != nil || p.KeyPasswordFile != nil) {
+		return fmt.Errorf("password files are only valid for identity targets")
+	}
+	if p.PasswordFile != nil {
+		if err := p.PasswordFile.validate("password-file"); err != nil {
+			return err
+		}
+	}
+	if p.KeyPasswordFile != nil {
+		if err := p.KeyPasswordFile.validate("key-password-file"); err != nil {
+			return err
+		}
+	}
+	if p.PasswordFile != nil && p.KeyPasswordFile != nil && p.PasswordFile.Name == p.KeyPasswordFile.Name {
+		return fmt.Errorf("password-file and key-password-file must use different names")
+	}
+	return nil
+}
+
+// outputNames returns every public file name owned by this PKCS12 output.
+func (p PKCS12) outputNames() []string {
+	names := []string{p.Name}
+	if p.PasswordFile != nil {
+		names = append(names, p.PasswordFile.Name)
+	}
+	if p.KeyPasswordFile != nil {
+		names = append(names, p.KeyPasswordFile.Name)
+	}
+	return names
+}
+
+func (c CredentialFile) validate(field string) error {
+	if !safeBundleName(c.Name) {
+		return fmt.Errorf("%s.name must be a safe file name", field)
+	}
+	if reservedOutputName(c.Name) {
+		return fmt.Errorf("%s.name %q is reserved", field, c.Name)
+	}
+	if err := c.Mode.validate(); err != nil {
+		return fmt.Errorf("%s.mode is invalid: %w", field, err)
+	}
+	if c.Mode.Perm() == 0 {
+		return fmt.Errorf("%s.mode must not be zero", field)
 	}
 	return nil
 }

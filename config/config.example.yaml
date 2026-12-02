@@ -103,6 +103,16 @@ agent:
           password: "replace-with-a-strong-password" # PKCS12 password; required for identity keystores, empty creates a passwordless truststore
           profile: "modern2023" # encryption profile: modern2023 or legacy-des
 
+          # optional file containing the PKCS12 password; identity targets only
+          password-file:
+            name: "keystore_creds" # public password file name in the output root
+            mode: "0600" # octal file mode
+
+          # optional file containing the private key password; identity targets only
+          key-password-file:
+            name: "key_creds" # public password file name in the output root
+            mode: "0600" # octal file mode
+
         # optional identity-only combined PEM file with private key and full chain
         combined-pem:
           name: "identity.pem" # public combined PEM file name in the output root

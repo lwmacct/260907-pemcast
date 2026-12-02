@@ -129,3 +129,23 @@ func TestBuildReportsPasswordlessTruststore(t *testing.T) {
 	require.Empty(t, report.Targets[0].DerivedFiles[0].Profile)
 	require.True(t, report.Targets[0].DerivedFiles[0].Passwordless)
 }
+
+func TestBuildReportsPasswordFilesWithoutPassword(t *testing.T) {
+	cfg, _ := statusConfig(t)
+	cfg.Agent.Targets[0].Output.PKCS12 = &config.PKCS12{
+		Name: "keystore.p12", Mode: config.FileMode("0600"),
+		Password: "secret", Profile: config.PKCS12ProfileModern2023,
+		PasswordFile:    &config.CredentialFile{Name: "keystore_creds", Mode: config.FileMode("0600")},
+		KeyPasswordFile: &config.CredentialFile{Name: "key_creds", Mode: config.FileMode("0600")},
+	}
+
+	report := Build(cfg)
+	require.Len(t, report.Targets[0].DerivedFiles, 3)
+	require.Equal(t, "keystore_creds", report.Targets[0].DerivedFiles[1].Name)
+	require.Equal(t, config.DerivedKindPasswordFile, report.Targets[0].DerivedFiles[1].Kind)
+	require.False(t, report.Targets[0].DerivedFiles[1].Passwordless)
+
+	data, err := json.Marshal(report)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "secret")
+}

@@ -52,9 +52,10 @@ const (
 	PKCS12ProfileModern2023 = "modern2023"
 	PKCS12ProfileLegacyDES  = "legacy-des"
 
-	DerivedKindKeystore    = "keystore"
-	DerivedKindTruststore  = "truststore"
-	DerivedKindCombinedPEM = "combined-pem"
+	DerivedKindKeystore     = "keystore"
+	DerivedKindTruststore   = "truststore"
+	DerivedKindCombinedPEM  = "combined-pem"
+	DerivedKindPasswordFile = "password-file"
 )
 
 // Config is grouped by CLI subcommand so cfgm can trim command prefixes.
@@ -223,16 +224,26 @@ type OutputFile struct {
 // targets produce a keystore containing the private key and chain; trust
 // targets produce a truststore containing the CA certificates.
 type PKCS12 struct {
-	Name     string   `json:"name"     desc:"public PKCS12 file name in the output root"`
-	Mode     FileMode `json:"mode"     desc:"octal file mode"`
-	Password string   `json:"password" desc:"PKCS12 password; required for identity keystores, empty creates a passwordless truststore"`
-	Profile  string   `json:"profile"  desc:"encryption profile: modern2023 or legacy-des"`
+	Name            string          `json:"name"              desc:"public PKCS12 file name in the output root"`
+	Mode            FileMode        `json:"mode"              desc:"octal file mode"`
+	Password        string          `json:"password"          desc:"PKCS12 password; required for identity keystores, empty creates a passwordless truststore"`
+	Profile         string          `json:"profile"           desc:"encryption profile: modern2023 or legacy-des"`
+	PasswordFile    *CredentialFile `json:"password-file"     desc:"optional file containing the PKCS12 password; identity targets only"`
+	KeyPasswordFile *CredentialFile `json:"key-password-file" desc:"optional file containing the private key password; identity targets only"`
 }
 
 // CombinedPEM configures one file containing the private key and the full
 // certificate chain. It is identity-only and carries no password.
 type CombinedPEM struct {
 	Name string   `json:"name" desc:"public combined PEM file name in the output root"`
+	Mode FileMode `json:"mode" desc:"octal file mode"`
+}
+
+// CredentialFile configures a derived file containing a PKCS12 password.
+// The file is written as part of the same release as the keystore so consumers
+// can read the password without duplicating it in deployment configuration.
+type CredentialFile struct {
+	Name string   `json:"name" desc:"public password file name in the output root"`
 	Mode FileMode `json:"mode" desc:"octal file mode"`
 }
 
@@ -291,7 +302,7 @@ func (o Output) OrderedFiles() []OrderedOutputFile {
 // The PKCS12 kind is inferred from the target's role set: identity bundles
 // contain a private key, trust bundles do not. Combined PEM is identity-only.
 func (o Output) OrderedDerivedFiles() []OrderedDerivedFile {
-	files := make([]OrderedDerivedFile, 0, 2)
+	files := make([]OrderedDerivedFile, 0, 4)
 	if o.PKCS12 != nil {
 		kind := DerivedKindKeystore
 		if _, ok := o.Files[bundle.RolePrivateKey]; !ok {
@@ -304,6 +315,22 @@ func (o Output) OrderedDerivedFiles() []OrderedDerivedFile {
 			Password: o.PKCS12.Password,
 			Profile:  o.PKCS12.Profile,
 		})
+		if o.PKCS12.PasswordFile != nil {
+			files = append(files, OrderedDerivedFile{
+				Name:     o.PKCS12.PasswordFile.Name,
+				Mode:     o.PKCS12.PasswordFile.Mode,
+				Kind:     DerivedKindPasswordFile,
+				Password: o.PKCS12.Password,
+			})
+		}
+		if o.PKCS12.KeyPasswordFile != nil {
+			files = append(files, OrderedDerivedFile{
+				Name:     o.PKCS12.KeyPasswordFile.Name,
+				Mode:     o.PKCS12.KeyPasswordFile.Mode,
+				Kind:     DerivedKindPasswordFile,
+				Password: o.PKCS12.Password,
+			})
+		}
 	}
 	if o.CombinedPEM != nil {
 		files = append(files, OrderedDerivedFile{
@@ -395,10 +422,12 @@ func ExampleConfig() Config {
 					bundle.RolePrivateKey:       {Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
 				},
 				PKCS12: &PKCS12{
-					Name:     "keystore.p12",
-					Mode:     FileMode("0640"),
-					Password: "replace-with-a-strong-password",
-					Profile:  PKCS12ProfileModern2023,
+					Name:            "keystore.p12",
+					Mode:            FileMode("0640"),
+					Password:        "replace-with-a-strong-password",
+					Profile:         PKCS12ProfileModern2023,
+					PasswordFile:    &CredentialFile{Name: "keystore_creds", Mode: FileMode("0600")},
+					KeyPasswordFile: &CredentialFile{Name: "key_creds", Mode: FileMode("0600")},
 				},
 				CombinedPEM: &CombinedPEM{
 					Name: "identity.pem",

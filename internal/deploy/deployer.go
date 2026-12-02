@@ -163,6 +163,8 @@ func prepareRelease(material *bundle.Material, output config.Output) (*releaseCo
 			}, seed)
 		case config.DerivedKindCombinedPEM:
 			data, err = pemstore.Generate(material)
+		case config.DerivedKindPasswordFile:
+			data = []byte(file.Password)
 		default:
 			return nil, fmt.Errorf("unsupported derived file kind %q", file.Kind)
 		}

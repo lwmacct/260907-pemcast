@@ -190,6 +190,46 @@ func TestValidatePKCS12TrustAllowsPasswordless(t *testing.T) {
 	require.Equal(t, DerivedKindTruststore, target.Output.OrderedDerivedFiles()[0].Kind)
 }
 
+func TestValidatePKCS12PasswordFilesApplyDefaults(t *testing.T) {
+	target := validTarget("client", filepath.Join(t.TempDir(), "client"))
+	target.Type = bundle.TypeTLSClient
+	target.Output.PKCS12 = &PKCS12{
+		Password:        "secret",
+		PasswordFile:    &CredentialFile{Name: "keystore_creds"},
+		KeyPasswordFile: &CredentialFile{Name: "key_creds"},
+	}
+	cfg := singleSourceConfig(target)
+
+	require.NoError(t, cfg.Validate())
+	pkcs12 := cfg.Normalized().Agent.Targets[0].Output.PKCS12
+	require.Equal(t, FileMode("0600"), pkcs12.PasswordFile.Mode)
+	require.Equal(t, FileMode("0600"), pkcs12.KeyPasswordFile.Mode)
+
+	derived := cfg.Normalized().Agent.Targets[0].Output.OrderedDerivedFiles()
+	require.Len(t, derived, 3)
+	require.Equal(t, "keystore.p12", derived[0].Name)
+	require.Equal(t, DerivedKindKeystore, derived[0].Kind)
+	require.Equal(t, "keystore_creds", derived[1].Name)
+	require.Equal(t, DerivedKindPasswordFile, derived[1].Kind)
+	require.Equal(t, "secret", derived[1].Password)
+	require.Equal(t, "key_creds", derived[2].Name)
+	require.Equal(t, DerivedKindPasswordFile, derived[2].Kind)
+}
+
+func TestValidateRejectsPasswordFilesOnTrust(t *testing.T) {
+	target := validTarget("trust", filepath.Join(t.TempDir(), "trust"))
+	target.Type = bundle.TypeTrust
+	target.Output.Files = map[string]OutputFile{
+		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: FileMode("0644")},
+	}
+	target.Output.PKCS12 = &PKCS12{
+		PasswordFile: &CredentialFile{Name: "keystore_creds", Mode: FileMode("0600")},
+	}
+	cfg := singleSourceConfig(target)
+
+	require.ErrorContains(t, cfg.Validate(), "only valid for identity")
+}
+
 func TestValidateCombinedPEMAppliesIdentityDefaults(t *testing.T) {
 	target := validTarget("client", filepath.Join(t.TempDir(), "client"))
 	target.Type = bundle.TypeTLSClient
@@ -365,6 +405,57 @@ func TestValidateRejectsInvalidPKCS12(t *testing.T) {
 			mutate: func(target *Target) {
 				target.Output.PKCS12 = &PKCS12{
 					Name: "keystore.p12", Mode: FileMode("0000"), Password: "secret",
+				}
+			},
+			message: "must not be zero",
+		},
+		{
+			name: "password file duplicates keystore",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret",
+					PasswordFile: &CredentialFile{Name: "keystore.p12", Mode: FileMode("0600")},
+				}
+			},
+			message: "duplicated",
+		},
+		{
+			name: "password files share a name",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret",
+					PasswordFile:    &CredentialFile{Name: "creds", Mode: FileMode("0600")},
+					KeyPasswordFile: &CredentialFile{Name: "creds", Mode: FileMode("0600")},
+				}
+			},
+			message: "different names",
+		},
+		{
+			name: "password file duplicates role",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret",
+					PasswordFile: &CredentialFile{Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
+				}
+			},
+			message: "duplicated",
+		},
+		{
+			name: "password file unsafe name",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret",
+					PasswordFile: &CredentialFile{Name: "nested/creds", Mode: FileMode("0600")},
+				}
+			},
+			message: "safe file name",
+		},
+		{
+			name: "password file zero mode",
+			mutate: func(target *Target) {
+				target.Output.PKCS12 = &PKCS12{
+					Name: "keystore.p12", Mode: FileMode("0600"), Password: "secret",
+					PasswordFile: &CredentialFile{Name: "keystore_creds", Mode: FileMode("0000")},
 				}
 			},
 			message: "must not be zero",

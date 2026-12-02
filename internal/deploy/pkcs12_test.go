@@ -144,6 +144,71 @@ func TestActivateRemovesPKCS12AliasWhenDisabled(t *testing.T) {
 	require.Len(t, entries, 2, "the old derived release remains until pruned")
 }
 
+func TestActivatePKCS12PasswordFiles(t *testing.T) {
+	root := t.TempDir()
+	output := identityOutput(root)
+	output.PKCS12 = &config.PKCS12{
+		Name: "keystore.p12", Mode: "0600", Password: "secret", Profile: config.PKCS12ProfileModern2023,
+		PasswordFile:    &config.CredentialFile{Name: "keystore_creds", Mode: "0600"},
+		KeyPasswordFile: &config.CredentialFile{Name: "key_creds", Mode: "0600"},
+	}
+	material := pkcs12IdentityMaterial(t)
+	deployer := New()
+
+	result, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	require.Equal(t, []string{
+		"privkey.pem", "fullchain.pem", "keystore.p12", "keystore_creds", "key_creds",
+	}, result.ChangedFiles)
+
+	for _, name := range []string{"keystore_creds", "key_creds"} {
+		path := filepath.Join(root, "current", name)
+		require.Equal(t, "secret", string(mustRead(t, path)))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		link, err := os.Readlink(filepath.Join(root, name))
+		require.NoError(t, err)
+		require.Equal(t, "current/"+name, link)
+	}
+
+	output.PKCS12.Password = "rotated"
+	result, err = deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	require.Equal(t, []string{"keystore.p12", "keystore_creds", "key_creds"}, result.ChangedFiles)
+	require.Equal(t, "rotated", string(mustRead(t, filepath.Join(root, "keystore_creds"))))
+	require.Equal(t, "rotated", string(mustRead(t, filepath.Join(root, "key_creds"))))
+
+	output.PKCS12.PasswordFile = nil
+	output.PKCS12.KeyPasswordFile = nil
+	result, err = deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+	require.NoFileExists(t, filepath.Join(root, "keystore_creds"))
+	require.NoFileExists(t, filepath.Join(root, "key_creds"))
+}
+
+func TestActivateRejectsCorruptPasswordFile(t *testing.T) {
+	root := t.TempDir()
+	output := identityOutput(root)
+	output.PKCS12 = &config.PKCS12{
+		Name: "keystore.p12", Mode: "0600", Password: "secret", Profile: config.PKCS12ProfileModern2023,
+		PasswordFile: &config.CredentialFile{Name: "keystore_creds", Mode: "0600"},
+	}
+	material := pkcs12IdentityMaterial(t)
+	deployer := New()
+	_, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "current", "keystore_creds"), []byte("wrong"), 0o600,
+	))
+	_, err = deployer.Activate(material, output)
+	require.ErrorContains(t, err, "content mismatch")
+}
+
 func pkcs12Derivation(t *testing.T, releaseDir string) string {
 	t.Helper()
 	name := filepath.Base(releaseDir)
