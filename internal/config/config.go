@@ -4,6 +4,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
@@ -176,9 +177,40 @@ type Target struct {
 // Output configures release-directory deployment.
 type Output struct {
 	Root        string                `json:"root"                   desc:"local certificate root directory"`
+	Group       int                   `json:"group"                  desc:"numeric gid applied to the output tree; zero keeps the agent group"`
 	Files       map[string]OutputFile `json:"files"                  desc:"role-to-public-file overrides"`
 	PKCS12      *PKCS12               `json:"pkcs12"                 desc:"optional PKCS12 store derived at activation time"`
 	CombinedPEM *CombinedPEM          `json:"combined-pem"           desc:"optional identity-only combined PEM file with private key and full chain"`
+}
+
+// DirectoryMode returns the permission applied to every directory in the output
+// tree. A configured group requires group traversal so consumers can reach the
+// release files.
+func (o Output) DirectoryMode() fs.FileMode {
+	if o.Group != 0 {
+		return 0o750
+	}
+	return DefaultDirectoryMode.Perm()
+}
+
+// HasNonDefaultPermissions reports whether the output group or any role file
+// mode differs from the bundle-type defaults. Such changes participate in the
+// release identity so permission changes create a new immutable release.
+func (o Output) HasNonDefaultPermissions() bool {
+	if o.Group != 0 {
+		return true
+	}
+	bundleType := bundle.TypeTLSServer
+	if _, ok := o.Files[bundle.RolePrivateKey]; !ok {
+		bundleType = bundle.TypeTrust
+	}
+	defaults := defaultOutputFiles(bundleType)
+	for role, file := range o.Files {
+		if def, ok := defaults[role]; ok && file.Mode.Perm() != def.Mode.Perm() {
+			return true
+		}
+	}
+	return false
 }
 
 // OutputFile configures the public name and mode for one bundle role.
@@ -356,14 +388,15 @@ func ExampleConfig() Config {
 			Type:         bundle.TypeTLSClient,
 			DeletePolicy: DefaultDeletePolicy,
 			Output: Output{
-				Root: "/var/lib/pemcast/java-client",
+				Root:  "/var/lib/pemcast/java-client",
+				Group: 1000,
 				Files: map[string]OutputFile{
 					bundle.RoleCertificateChain: {Name: bundle.NameCertificateChain, Mode: FileMode("0644")},
 					bundle.RolePrivateKey:       {Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
 				},
 				PKCS12: &PKCS12{
 					Name:     "keystore.p12",
-					Mode:     FileMode("0600"),
+					Mode:     FileMode("0640"),
 					Password: "replace-with-a-strong-password",
 					Profile:  PKCS12ProfileModern2023,
 				},

@@ -24,6 +24,9 @@ func (t Target) Validate() error {
 	if filepath.Clean(t.Output.Root) != t.Output.Root || t.Output.Root == string(filepath.Separator) {
 		return fmt.Errorf("output.root must be a clean, absolute, non-root path")
 	}
+	if t.Output.Group < 0 || uint64(t.Output.Group) > 4294967294 {
+		return fmt.Errorf("output.group must be a gid between 0 and 4294967294")
+	}
 	expectedRoles := expectedOutputRoles(t.Type)
 	if len(expectedRoles) == 0 {
 		return fmt.Errorf("type must be one of tls-server, tls-client, or trust")

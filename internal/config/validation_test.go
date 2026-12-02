@@ -1,6 +1,7 @@
 package config
 
 import (
+	"io/fs"
 	"path/filepath"
 	"testing"
 	"time"
@@ -22,6 +23,36 @@ func TestValidateTarget(t *testing.T) {
 func TestValidateRejectsUncleanRoot(t *testing.T) {
 	cfg := singleSourceConfig(validTarget("nginx", filepath.Join(t.TempDir(), "tls")+string(filepath.Separator)))
 	require.ErrorContains(t, cfg.Validate(), "clean, absolute, non-root path")
+}
+
+func TestValidateRejectsInvalidOutputGroup(t *testing.T) {
+	target := validTarget("nginx", filepath.Join(t.TempDir(), "tls"))
+	target.Output.Group = -1
+	cfg := singleSourceConfig(target)
+	require.ErrorContains(t, cfg.Validate(), "output.group")
+
+	cfg.Agent.Targets[0].Output.Group = 1<<32 - 1
+	require.ErrorContains(t, cfg.Validate(), "output.group")
+}
+
+func TestOutputDirectoryModeAndNonDefaultPermissions(t *testing.T) {
+	output := Output{Files: map[string]OutputFile{
+		bundle.RoleCertificateChain: {Name: bundle.NameCertificateChain, Mode: FileMode("0644")},
+		bundle.RolePrivateKey:       {Name: bundle.NamePrivateKey, Mode: FileMode("0600")},
+	}}
+	require.Equal(t, fs.FileMode(0o700), output.DirectoryMode())
+	require.False(t, output.HasNonDefaultPermissions())
+
+	output.Group = 1000
+	require.Equal(t, fs.FileMode(0o750), output.DirectoryMode())
+	require.True(t, output.HasNonDefaultPermissions())
+
+	output.Group = 0
+	privateKey := output.Files[bundle.RolePrivateKey]
+	privateKey.Mode = FileMode("0640")
+	output.Files[bundle.RolePrivateKey] = privateKey
+	require.Equal(t, fs.FileMode(0o700), output.DirectoryMode())
+	require.True(t, output.HasNonDefaultPermissions())
 }
 
 func TestValidateRejectsInvalidHookEnvironmentName(t *testing.T) {

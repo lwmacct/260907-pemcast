@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/lwmacct/260907-pemcast/internal/bundle"
 	"github.com/lwmacct/260907-pemcast/internal/config"
@@ -170,16 +171,24 @@ func prepareRelease(material *bundle.Material, output config.Output) (*releaseCo
 		}
 		content.derived[file.Name] = data
 	}
-	content.derivation = derivationDigest(files, content.derived)
+	content.derivation = derivationDigest(output, content.derived)
 	return content, nil
 }
 
-func derivationDigest(files []config.OrderedDerivedFile, derived map[string][]byte) string {
-	if len(files) == 0 {
+// derivationDigest binds the release identity to the output materialization
+// configuration. It stays empty for a default output without derived files so
+// existing release names remain stable; any group or role-mode change, and
+// every derived file, produces a digest and therefore a new immutable release.
+func derivationDigest(output config.Output, derived map[string][]byte) string {
+	if len(derived) == 0 && !output.HasNonDefaultPermissions() {
 		return ""
 	}
 	hasher := sha256.New()
-	for _, file := range files {
+	_, _ = fmt.Fprintf(hasher, "group\x00%d\x00", output.Group)
+	for _, file := range output.OrderedFiles() {
+		_, _ = fmt.Fprintf(hasher, "role\x00%s\x00%s\x00%s\x00", file.Role, file.Name, file.Mode)
+	}
+	for _, file := range output.OrderedDerivedFiles() {
 		profile := file.Profile
 		if file.Password == "" {
 			profile = ""
@@ -198,6 +207,18 @@ func derivationDigest(files []config.OrderedDerivedFile, derived map[string][]by
 func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Result, error) {
 	if material == nil {
 		return Result{}, fmt.Errorf("bundle material is nil")
+	}
+	if err := ensureDirectory(output.Root, output.DirectoryMode(), output.Group); err != nil {
+		return Result{}, fmt.Errorf("prepare output root: %w", err)
+	}
+	if err := ensureDirectory(
+		filepath.Join(output.Root, managedDirectory), output.DirectoryMode(), output.Group,
+	); err != nil {
+		return Result{}, fmt.Errorf("prepare managed directory: %w", err)
+	}
+	releasesRoot := filepath.Join(output.Root, managedDirectory, "releases")
+	if err := ensureDirectory(releasesRoot, output.DirectoryMode(), output.Group); err != nil {
+		return Result{}, fmt.Errorf("create releases directory: %w", err)
 	}
 	identity, err := d.CurrentIdentity(output)
 	if err != nil {
@@ -225,17 +246,15 @@ func (d *Deployer) Activate(material *bundle.Material, output config.Output) (Re
 		return Result{PreviousGeneration: previousGeneration, CurrentDir: currentDir}, nil
 	}
 	changedFiles := changedPublicFiles(output, content)
-	managedRoot := filepath.Join(output.Root, managedDirectory)
-	releasesRoot := filepath.Join(managedRoot, "releases")
-	if err := os.MkdirAll(releasesRoot, config.DefaultDirectoryMode.Perm()); err != nil {
-		return Result{}, fmt.Errorf("create releases directory: %w", err)
-	}
 	name := releaseName(material.Digest, content.derivation)
 	releaseDir := filepath.Join(releasesRoot, name)
 	if err := d.ensureRelease(releaseDir, content); err != nil {
 		return Result{}, err
 	}
-	if err := switchSymlink(output.Root, currentLinkName, filepath.Join(managedDirectory, "releases", name)); err != nil {
+	if err := switchSymlink(
+		output.Root, currentLinkName, filepath.Join(managedDirectory, "releases", name),
+		output.DirectoryMode(), output.Group,
+	); err != nil {
 		return Result{}, fmt.Errorf("activate release: %w", err)
 	}
 	if err := updateStableLinks(output, true); err != nil {
@@ -285,23 +304,26 @@ func updateStableLinks(output config.Output, force bool) error {
 		return err
 	}
 	for _, file := range output.OrderedFiles() {
-		if err := updateStableLink(output.Root, file.Name, file.Remote, force); err != nil {
+		if err := updateStableLink(output.Root, file.Name, file.Remote, force, output.Group); err != nil {
 			return err
 		}
 	}
 	for _, file := range output.OrderedDerivedFiles() {
-		if err := updateStableLink(output.Root, file.Name, file.Name, force); err != nil {
+		if err := updateStableLink(output.Root, file.Name, file.Name, force, output.Group); err != nil {
 			return err
 		}
 	}
 	return syncDirectory(output.Root)
 }
 
-func updateStableLink(root, name, remote string, force bool) error {
+func updateStableLink(root, name, remote string, force bool, gid int) error {
 	linkPath := filepath.Join(root, name)
 	target := filepath.Join(currentLinkName, remote)
 	if !force {
 		if existing, err := os.Readlink(linkPath); err == nil && existing == target {
+			if err := lchownPath(linkPath, gid); err != nil {
+				return err
+			}
 			return nil
 		}
 	}
@@ -312,6 +334,9 @@ func updateStableLink(root, name, remote string, force bool) error {
 	_ = os.Remove(tmpPath)
 	if err := os.Symlink(target, tmpPath); err != nil {
 		return fmt.Errorf("create stable link staging %q: %w", tmpPath, err)
+	}
+	if err := lchownPath(tmpPath, gid); err != nil {
+		return err
 	}
 	if err := os.Rename(tmpPath, linkPath); err != nil {
 		return fmt.Errorf("activate stable link %q: %w", linkPath, err)
@@ -381,7 +406,12 @@ func (d *Deployer) ensureRelease(releaseDir string, content *releaseContent) err
 		return fmt.Errorf("create release staging directory: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(temporary) }()
-	if err := os.Chmod(temporary, config.DefaultDirectoryMode.Perm()); err != nil {
+	directoryMode := content.output.DirectoryMode()
+	gid := content.output.Group
+	if err := os.Chmod(temporary, directoryMode); err != nil {
+		return err
+	}
+	if err := chownPath(temporary, gid); err != nil {
 		return err
 	}
 	for _, file := range content.output.OrderedFiles() {
@@ -390,7 +420,7 @@ func (d *Deployer) ensureRelease(releaseDir string, content *releaseContent) err
 			return fmt.Errorf("bundle file %q is missing", file.Remote)
 		}
 		destination := filepath.Join(temporary, file.Remote)
-		if err := writeReleaseFile(destination, data, file.Mode.Perm(), config.DefaultDirectoryMode.Perm()); err != nil {
+		if err := writeReleaseFile(destination, data, file.Mode.Perm(), directoryMode, gid); err != nil {
 			return fmt.Errorf("write release file %q: %w", file.Remote, err)
 		}
 	}
@@ -400,20 +430,20 @@ func (d *Deployer) ensureRelease(releaseDir string, content *releaseContent) err
 			return fmt.Errorf("derived file %q has no content", file.Name)
 		}
 		destination := filepath.Join(temporary, file.Name)
-		if err := writeReleaseFile(destination, data, file.Mode.Perm(), config.DefaultDirectoryMode.Perm()); err != nil {
+		if err := writeReleaseFile(destination, data, file.Mode.Perm(), directoryMode, gid); err != nil {
 			return fmt.Errorf("write derived file %q: %w", file.Name, err)
 		}
 	}
 	if err := writeReleaseFile(
 		filepath.Join(temporary, ".pemcast-digest"),
-		[]byte(content.material.Digest+"\n"), 0o600, config.DefaultDirectoryMode.Perm(),
+		[]byte(content.material.Digest+"\n"), 0o600, directoryMode, gid,
 	); err != nil {
 		return err
 	}
 	if content.derivation != "" {
 		if err := writeReleaseFile(
 			filepath.Join(temporary, derivationMarker),
-			[]byte(content.derivation+"\n"), 0o600, config.DefaultDirectoryMode.Perm(),
+			[]byte(content.derivation+"\n"), 0o600, directoryMode, gid,
 		); err != nil {
 			return err
 		}
@@ -442,6 +472,11 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 	}
 	material := content.material
 	output := content.output
+	directoryMode := output.DirectoryMode()
+	gid := output.Group
+	if err := verifyGroup(releaseDir, gid); err != nil {
+		return err
+	}
 	digestPath := filepath.Join(releaseDir, ".pemcast-digest")
 	digestData, err := os.ReadFile(digestPath)
 	if err != nil {
@@ -456,6 +491,9 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 	}
 	if !digestInfo.Mode().IsRegular() || digestInfo.Mode().Perm() != 0o600 {
 		return fmt.Errorf("release digest must be a regular file with mode 0600")
+	}
+	if err := verifyGroup(digestPath, gid); err != nil {
+		return err
 	}
 
 	expected := map[string]fs.FileMode{".pemcast-digest": 0o600}
@@ -487,6 +525,9 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 		}
 		if info.Mode().Perm() != expected[relative] {
 			return fmt.Errorf("release file %q mode mismatch: got %o want %o", relative, info.Mode().Perm(), expected[relative])
+		}
+		if err := verifyGroup(path, gid); err != nil {
+			return err
 		}
 	}
 	for _, file := range output.OrderedDerivedFiles() {
@@ -521,6 +562,9 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 		if info.Mode().Perm() != expected[relative] {
 			return fmt.Errorf("release file %q mode mismatch: got %o want %o", relative, info.Mode().Perm(), expected[relative])
 		}
+		if err := verifyGroup(path, gid); err != nil {
+			return err
+		}
 	}
 	if content.derivation != "" {
 		expected[derivationMarker] = 0o600
@@ -542,6 +586,9 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 		if !derivationInfo.Mode().IsRegular() || derivationInfo.Mode().Perm() != 0o600 {
 			return fmt.Errorf("release derivation must be a regular file with mode 0600")
 		}
+		if err := verifyGroup(derivationPath, gid); err != nil {
+			return err
+		}
 	}
 
 	seen := make(map[string]struct{}, len(expected))
@@ -559,8 +606,8 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 			if err != nil {
 				return err
 			}
-			if !info.IsDir() || info.Mode().Perm() != config.DefaultDirectoryMode.Perm() {
-				return fmt.Errorf("release root mode mismatch: got %o want %o", info.Mode().Perm(), config.DefaultDirectoryMode.Perm())
+			if !info.IsDir() || info.Mode().Perm() != directoryMode {
+				return fmt.Errorf("release root mode mismatch: got %o want %o", info.Mode().Perm(), directoryMode)
 			}
 			return nil
 		}
@@ -585,7 +632,7 @@ func verifyRelease(releaseDir string, content *releaseContent) error {
 	return nil
 }
 
-func writeReleaseFile(path string, content []byte, mode, directoryMode fs.FileMode) error {
+func writeReleaseFile(path string, content []byte, mode, directoryMode fs.FileMode, gid int) error {
 	if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 		return err
 	}
@@ -596,6 +643,12 @@ func writeReleaseFile(path string, content []byte, mode, directoryMode fs.FileMo
 	if err := file.Chmod(mode); err != nil {
 		_ = file.Close()
 		return err
+	}
+	if gid != 0 {
+		if err := file.Chown(-1, gid); err != nil {
+			_ = file.Close()
+			return err
+		}
 	}
 	if _, err := file.Write(content); err != nil {
 		_ = file.Close()
@@ -608,8 +661,44 @@ func writeReleaseFile(path string, content []byte, mode, directoryMode fs.FileMo
 	return file.Close()
 }
 
-func switchSymlink(root, name, target string) error {
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+// chownPath applies the output group to a regular file or directory while
+// preserving the owner uid. A zero group is the agent default and is a no-op.
+func chownPath(path string, gid int) error {
+	if gid == 0 {
+		return nil
+	}
+	return os.Chown(path, -1, gid)
+}
+
+// lchownPath applies the output group to a symlink itself, not its target.
+func lchownPath(path string, gid int) error {
+	if gid == 0 {
+		return nil
+	}
+	return os.Lchown(path, -1, gid)
+}
+
+// verifyGroup reports whether path carries the configured output group.
+func verifyGroup(path string, gid int) error {
+	if gid == 0 {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("stat %q: unsupported metadata", path)
+	}
+	if stat.Gid != uint32(gid) {
+		return fmt.Errorf("%s group mismatch: got %d want %d", path, stat.Gid, gid)
+	}
+	return nil
+}
+
+func switchSymlink(root, name, target string, directoryMode fs.FileMode, gid int) error {
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), directoryMode); err != nil {
 		return err
 	}
 	temporary := filepath.Join(root, fmt.Sprintf(".%s.pemcast-new", filepath.Base(name)))
@@ -618,6 +707,9 @@ func switchSymlink(root, name, target string) error {
 		return err
 	}
 	defer func() { _ = os.Remove(temporary) }()
+	if err := lchownPath(temporary, gid); err != nil {
+		return err
+	}
 	if err := os.Rename(temporary, filepath.Join(root, name)); err != nil {
 		return err
 	}

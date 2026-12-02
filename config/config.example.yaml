@@ -43,6 +43,7 @@ agent:
       # local release directory configuration
       output:
         root: "/etc/nginx/tls" # local certificate root directory
+        group: 0 # numeric gid applied to the output tree; zero keeps the agent group
 
         # role-to-public-file overrides
         files:
@@ -84,6 +85,7 @@ agent:
       # local release directory configuration
       output:
         root: "/var/lib/pemcast/java-client" # local certificate root directory
+        group: 1000 # numeric gid applied to the output tree; zero keeps the agent group
 
         # role-to-public-file overrides
         files:
@@ -97,7 +99,7 @@ agent:
         # optional PKCS12 store derived at activation time
         pkcs12:
           name: "keystore.p12" # public PKCS12 file name in the output root
-          mode: "0600" # octal file mode
+          mode: "0640" # octal file mode
           password: "replace-with-a-strong-password" # PKCS12 password; required for identity keystores, empty creates a passwordless truststore
           profile: "modern2023" # encryption profile: modern2023 or legacy-des
 

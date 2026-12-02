@@ -3,6 +3,7 @@ package deploy
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -361,6 +362,127 @@ func TestActivateRejectsUnmanagedOutputRootEntry(t *testing.T) {
 		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("private-key"),
 	}}, output)
 	require.ErrorContains(t, err, "unexpected unmanaged entry")
+}
+
+func testGID(t *testing.T) int {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		return 12345
+	}
+	gid := os.Getegid()
+	if gid == 0 {
+		t.Skip("test environment has no non-zero group")
+	}
+	return gid
+}
+
+func fileGID(t *testing.T, path string) uint32 {
+	t.Helper()
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	require.True(t, ok)
+	return stat.Gid
+}
+
+func TestActivateAppliesConfiguredGroup(t *testing.T) {
+	root := t.TempDir()
+	output := identityOutput(root)
+	gid := testGID(t)
+	output.Group = gid
+	output.Files["private-key"] = config.OutputFile{Name: "privkey.pem", Mode: config.FileMode("0640")}
+	material := &bundle.Material{Digest: "digest", Files: map[string][]byte{
+		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("private-key"),
+	}}
+
+	_, err := New().Activate(material, output)
+	require.NoError(t, err)
+
+	rootInfo, err := os.Stat(root)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o750), rootInfo.Mode().Perm())
+	require.Equal(t, uint32(gid), fileGID(t, root))
+
+	managedInfo, err := os.Stat(filepath.Join(root, ".pemcast"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o750), managedInfo.Mode().Perm())
+	require.Equal(t, uint32(gid), fileGID(t, filepath.Join(root, ".pemcast")))
+
+	for _, name := range []string{"fullchain.pem", "privkey.pem", ".pemcast-digest"} {
+		require.Equal(t, uint32(gid), fileGID(t, filepath.Join(root, "current", name)))
+	}
+	for _, name := range []string{"fullchain.pem", "privkey.pem"} {
+		require.Equal(t, uint32(gid), fileGID(t, filepath.Join(root, name)))
+	}
+	require.Equal(t, uint32(gid), fileGID(t, filepath.Join(root, "current")))
+
+	info, err := os.Stat(filepath.Join(root, "current", "privkey.pem"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+}
+
+func TestActivateChangingGroupCreatesNewRelease(t *testing.T) {
+	root := t.TempDir()
+	output := identityOutput(root)
+	material := &bundle.Material{Digest: "digest", Files: map[string][]byte{
+		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("private-key"),
+	}}
+	deployer := New()
+	_, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.DirExists(t, filepath.Join(root, ".pemcast", "releases", "sha256-digest"))
+
+	output.Group = testGID(t)
+	result, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+
+	entries, err := os.ReadDir(filepath.Join(root, ".pemcast", "releases"))
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestActivateChangingRoleModeCreatesNewRelease(t *testing.T) {
+	root := t.TempDir()
+	output := identityOutput(root)
+	material := &bundle.Material{Digest: "digest", Files: map[string][]byte{
+		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("private-key"),
+	}}
+	deployer := New()
+	_, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.DirExists(t, filepath.Join(root, ".pemcast", "releases", "sha256-digest"))
+
+	output.Files["private-key"] = config.OutputFile{Name: "privkey.pem", Mode: config.FileMode("0640")}
+	result, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+	require.True(t, result.Changed)
+
+	entries, err := os.ReadDir(filepath.Join(root, ".pemcast", "releases"))
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	info, err := os.Stat(filepath.Join(root, "current", "privkey.pem"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+}
+
+func TestActivateRejectsGroupMismatch(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("changing a file to another group requires root")
+	}
+	root := t.TempDir()
+	output := identityOutput(root)
+	output.Group = 12345
+	material := &bundle.Material{Digest: "digest", Files: map[string][]byte{
+		"fullchain.pem": []byte("certificate"), "privkey.pem": []byte("private-key"),
+	}}
+	deployer := New()
+	_, err := deployer.Activate(material, output)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Chown(filepath.Join(root, "current", "fullchain.pem"), -1, 12346))
+	_, err = deployer.Activate(material, output)
+	require.ErrorContains(t, err, "group mismatch")
 }
 
 func mustRead(t *testing.T, path string) []byte {

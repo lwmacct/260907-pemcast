@@ -103,6 +103,25 @@ identity 和 trust 是两个 target, output root 不能重叠.
 
 Incus 服务端使用 `/var/lib/incus/server.crt` + `server.key` 分离 PEM, 不需要 PKCS12. 浏览器登录用的 `.pfx` 是客户端证书, 不属于 pemcast 服务端输出.
 
+### 非 root 消费者
+
+默认 output root 是 `0700` root, 只有 agent 和 root 可读. 容器以非 root uid 运行时, 用 `output.group` 指定一个 gid:
+
+```yaml
+output:
+  root: /var/lib/pemcast/kafka
+  group: 1000
+  pkcs12:
+    name: keystore.p12
+    mode: "0640" # 组可读
+    password: "replace-with-a-strong-password"
+    profile: modern2023
+```
+
+设置后 output root, `.pemcast`, releases 和 release 目录统一 `0750` 并 chgrp 到该 gid, 文件保持各自 mode. 消费者用 Docker `--group-add 1000` 或 Kubernetes `fsGroup` / `supplementalGroups` 加入组. 挂载 output root 本身并读取 `current/...`, 不要挂载 `current` 或 `current` 下的单个文件.
+
+修改 `group` 或任何文件 mode 会创建新的 immutable release, 与修改密码或 profile 一样.
+
 本地打包并发布:
 
 ```bash

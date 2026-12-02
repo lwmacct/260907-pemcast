@@ -61,17 +61,17 @@ func TestLockRootsCleansUpPartialMultiRootAcquisition(t *testing.T) {
 	first := t.TempDir()
 	second := t.TempDir()
 	third := t.TempDir()
-	secondLock, err := lockRoot(second, 0o700)
+	secondLock, err := lockRoot(second, 0o700, 0)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, secondLock.Close()) }()
-	thirdLock, err := lockRoot(third, 0o700)
+	thirdLock, err := lockRoot(third, 0o700, 0)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, thirdLock.Close()) }()
 
 	_, err = LockRoots([]config.Target{testLockTarget(first), testLockTarget(second), testLockTarget(third)})
 	require.ErrorContains(t, err, second)
 
-	firstLock, err := lockRoot(first, 0o700)
+	firstLock, err := lockRoot(first, 0o700, 0)
 	require.NoError(t, err, "partial acquisition was not released")
 	require.NoError(t, firstLock.Close())
 }
@@ -82,7 +82,7 @@ func TestLockRootCreatesAndSecuresConfiguredDirectories(t *testing.T) {
 	require.NoError(t, os.MkdirAll(root, 0o755))
 	require.NoError(t, os.Chmod(root, 0o755))
 
-	lock, err := lockRoot(root, 0o700)
+	lock, err := lockRoot(root, 0o700, 0)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, lock.Close()) }()
 
@@ -93,4 +93,24 @@ func TestLockRootCreatesAndSecuresConfiguredDirectories(t *testing.T) {
 	managedInfo, err := os.Stat(filepath.Join(root, ".pemcast"))
 	require.NoError(t, err)
 	require.Equal(t, fs.FileMode(0o700), managedInfo.Mode().Perm())
+}
+
+func TestLockRootAppliesConfiguredGroup(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "output")
+	gid := testGID(t)
+
+	lock, err := lockRoot(root, 0o750, gid)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, lock.Close()) }()
+
+	rootInfo, err := os.Stat(root)
+	require.NoError(t, err)
+	require.Equal(t, fs.FileMode(0o750), rootInfo.Mode().Perm())
+	require.Equal(t, uint32(gid), fileGID(t, root))
+
+	managedInfo, err := os.Stat(filepath.Join(root, ".pemcast"))
+	require.NoError(t, err)
+	require.Equal(t, fs.FileMode(0o750), managedInfo.Mode().Perm())
+	require.Equal(t, uint32(gid), fileGID(t, filepath.Join(root, ".pemcast")))
 }

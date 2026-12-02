@@ -195,6 +195,8 @@ v5 generation 不会推导 v6 generation; upgrade 从原始材料重建 v6 seman
 
 release 先写入 staging directory, 内部固定使用协议 bundle 文件名和 role mode, 写入 `.pemcast-digest`, fsync, rename 到最终 immutable 目录, 再用临时 symlink 原子切换. 复用已有 release 时校验 digest marker, release file bytes, modes 和完整目录树. active release 永不 prune; 每个 output root 只保留最近 3 个非 active release.
 
+目录权限由 `output.group` 决定: 未配置时整棵树是 `0700` root; 配置 gid 后目录统一 `0750` 并 chgrp 到该组, 文件保持各自 mode, 根级 alias symlink 也 lchown 到该组. 消费者用 `--group-add` 或 `fsGroup` / `supplementalGroups` 加入组后才能穿越目录并读取文件.
+
 远端 generation 和本地 release 都由 digest 推导, 因此相同内容不会产生重复 release.
 
 #### Public role aliases
@@ -228,13 +230,13 @@ public name 必须是安全文件名, 不能使用子目录, `current` 或 `.pem
 
 `output.combined-pem` 只适用于 identity target. 它把私钥规范化为 PKCS#8, 再把 `PRIVATE KEY` 块和完整证书链合并到默认 `identity.pem` mode `0600`; 不需要密码. 它适合 Kafka 2.7+/4.4+ 的文件型 PEM 和 HAProxy 等单文件消费者.
 
-PKCS12 派生文件使用确定性的 salt/IV 流, seed 由 bundle digest, store kind 和密码组成; 合并 PEM 是确定性的 PEM 拼接. 相同 bundle 和配置产生完全相同的派生 bytes, 因此 release 可以继续做 byte-for-byte 校验. 本地 release identity 由 bundle digest 和派生文件内容/metadata 共同决定:
+PKCS12 派生文件使用确定性的 salt/IV 流, seed 由 bundle digest, store kind 和密码组成; 合并 PEM 是确定性的 PEM 拼接. 相同 bundle 和配置产生完全相同的派生 bytes, 因此 release 可以继续做 byte-for-byte 校验. 本地 release identity 由 bundle digest 和输出物化配置共同决定:
 
 ```text
 sha256-<bundle-digest>[-<derivation-digest>]
 ```
 
-没有派生文件时保持 `sha256-<bundle-digest>`, 与旧 release 兼容. 有派生文件时 release 目录带 derivation 后缀, 内部写 `.pemcast-derivation` marker. 修改密码, profile, 文件名, mode 或合并 PEM 配置会创建新的 immutable release, 旧 release 按现有策略保留和 prune, `current` 原子切换. 派生文件同样获得根级 symlink, 本地 release 变化时强制替换以产生 fsnotify Create 事件, 内容变化时出现在 hook 的 `changed-files` 中.
+derivation digest 覆盖 `output.group`, 所有 role 文件的 name/mode, 以及派生文件的 kind/name/mode/profile/内容. 没有派生文件且 group 与 role mode 都为默认值时保持 `sha256-<bundle-digest>`, 与旧 release 兼容; 其他情况带 derivation 后缀, 内部写 `.pemcast-derivation` marker. 修改 group, role mode, 密码, profile, 文件名 或合并 PEM 配置会创建新的 immutable release, 旧 release 按现有策略保留和 prune, `current` 原子切换. 派生文件同样获得根级 symlink, 本地 release 变化时强制替换以产生 fsnotify Create 事件, 内容变化时出现在 hook 的 `changed-files` 中.
 
 消费者按自身重载机制选择路径:
 
@@ -248,7 +250,7 @@ sha256-<bundle-digest>[-<derivation-digest>]
 
 output root 是 node-local managed volume. pemcast agent 是该 volume 的唯一 writer, 应用容器是 reader. 应用必须挂载 output root 本身, 然后读取 `current/...`; 不能挂载 `current`, `current` 下的单个文件, 或使用 Kubernetes subPath 指向 `current`. 否则 container runtime 可能在启动时固定旧 release, 后续 symlink 切换无法反映到容器内.
 
-同一台设备上的多个应用容器可以共享同一个 output root. 它们都只读挂载 root, 并由一个本机 fan-out hook 依次重载. 如果不同消费者需要不同权限或不同重载策略, 应配置成不同 target 和不同 output root.
+同一台设备上的多个应用容器可以共享同一个 output root. 它们都只读挂载 root, 并由一个本机 fan-out hook 依次重载. 非 root 容器通过 `output.group` 加入组: 配置 gid 后目录统一 `0750`, 文件按各自 mode 授权 (例如 keystore `0640`), 容器用 `--group-add` 或 `fsGroup` / `supplementalGroups` 加入该组. 组只解决目录穿越和读权限; 需要不同组或不同文件集合时, 仍应配置成不同 target 和不同 output root.
 
 hook 是本机服务控制适配器, 不是远端状态回报机制. 它必须运行在有权限控制目标服务的 namespace 中. host-level agent 可以直接调用 systemd, Docker 或 Podman; node agent container 需要显式挂载 hook 和对应 runtime 控制接口.
 

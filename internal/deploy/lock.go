@@ -41,7 +41,7 @@ func LockRoots(targets []config.Target) ([]*RootLock, error) {
 
 	locks := make([]*RootLock, 0, len(ordered))
 	for _, target := range ordered {
-		lock, err := lockRoot(target.Output.Root, config.DefaultDirectoryMode.Perm())
+		lock, err := lockRoot(target.Output.Root, target.Output.DirectoryMode(), target.Output.Group)
 		if err != nil {
 			closeRootLocks(locks)
 			return nil, fmt.Errorf("lock output root %q: %w", target.Output.Root, err)
@@ -51,13 +51,13 @@ func LockRoots(targets []config.Target) ([]*RootLock, error) {
 	return locks, nil
 }
 
-func lockRoot(root string, directoryMode fs.FileMode) (*RootLock, error) {
-	if err := ensureManagedRoot(root, directoryMode); err != nil {
+func lockRoot(root string, directoryMode fs.FileMode, gid int) (*RootLock, error) {
+	if err := ensureManagedRoot(root, directoryMode, gid); err != nil {
 		return nil, err
 	}
 
 	managedRoot := filepath.Join(root, managedDirectory)
-	if err := ensureDirectory(managedRoot, directoryMode); err != nil {
+	if err := ensureDirectory(managedRoot, directoryMode, gid); err != nil {
 		return nil, fmt.Errorf("create managed directory: %w", err)
 	}
 
@@ -75,14 +75,14 @@ func lockRoot(root string, directoryMode fs.FileMode) (*RootLock, error) {
 	return &RootLock{file: file}, nil
 }
 
-func ensureManagedRoot(root string, directoryMode fs.FileMode) error {
-	if err := ensureDirectory(root, directoryMode); err != nil {
+func ensureManagedRoot(root string, directoryMode fs.FileMode, gid int) error {
+	if err := ensureDirectory(root, directoryMode, gid); err != nil {
 		return fmt.Errorf("create output root: %w", err)
 	}
 	return nil
 }
 
-func ensureDirectory(path string, mode fs.FileMode) error {
+func ensureDirectory(path string, mode fs.FileMode, gid int) error {
 	if err := os.MkdirAll(path, mode); err != nil {
 		return err
 	}
@@ -95,6 +95,11 @@ func ensureDirectory(path string, mode fs.FileMode) error {
 	}
 	if info.Mode().Perm() != mode {
 		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+	}
+	if gid != 0 {
+		if err := os.Chown(path, -1, gid); err != nil {
 			return err
 		}
 	}
