@@ -135,13 +135,13 @@ func TestBuildReportsPasswordFilesWithoutPassword(t *testing.T) {
 	cfg.Agent.Targets[0].Output.PKCS12 = &config.PKCS12{
 		Name: "keystore.p12", Mode: config.FileMode("0600"),
 		Password: "secret", Profile: config.PKCS12ProfileModern2023,
-		PasswordFile:    &config.CredentialFile{Name: "keystore_creds", Mode: config.FileMode("0600")},
-		KeyPasswordFile: &config.CredentialFile{Name: "key_creds", Mode: config.FileMode("0600")},
+		PasswordFile:    &config.CredentialFile{Name: "keystore.password", Mode: config.FileMode("0600")},
+		KeyPasswordFile: &config.CredentialFile{Name: "key.password", Mode: config.FileMode("0600")},
 	}
 
 	report := Build(cfg)
 	require.Len(t, report.Targets[0].DerivedFiles, 3)
-	require.Equal(t, "keystore_creds", report.Targets[0].DerivedFiles[1].Name)
+	require.Equal(t, "keystore.password", report.Targets[0].DerivedFiles[1].Name)
 	require.Equal(t, config.DerivedKindPasswordFile, report.Targets[0].DerivedFiles[1].Kind)
 	require.False(t, report.Targets[0].DerivedFiles[1].Passwordless)
 

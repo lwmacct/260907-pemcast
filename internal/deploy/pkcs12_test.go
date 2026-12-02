@@ -149,8 +149,8 @@ func TestActivatePKCS12PasswordFiles(t *testing.T) {
 	output := identityOutput(root)
 	output.PKCS12 = &config.PKCS12{
 		Name: "keystore.p12", Mode: "0600", Password: "secret", Profile: config.PKCS12ProfileModern2023,
-		PasswordFile:    &config.CredentialFile{Name: "keystore_creds", Mode: "0600"},
-		KeyPasswordFile: &config.CredentialFile{Name: "key_creds", Mode: "0600"},
+		PasswordFile:    &config.CredentialFile{Name: "keystore.password", Mode: "0600"},
+		KeyPasswordFile: &config.CredentialFile{Name: "key.password", Mode: "0600"},
 	}
 	material := pkcs12IdentityMaterial(t)
 	deployer := New()
@@ -159,10 +159,10 @@ func TestActivatePKCS12PasswordFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Changed)
 	require.Equal(t, []string{
-		"privkey.pem", "fullchain.pem", "keystore.p12", "keystore_creds", "key_creds",
+		"privkey.pem", "fullchain.pem", "keystore.p12", "keystore.password", "key.password",
 	}, result.ChangedFiles)
 
-	for _, name := range []string{"keystore_creds", "key_creds"} {
+	for _, name := range []string{"keystore.password", "key.password"} {
 		path := filepath.Join(root, "current", name)
 		require.Equal(t, "secret", string(mustRead(t, path)))
 		info, err := os.Stat(path)
@@ -177,17 +177,17 @@ func TestActivatePKCS12PasswordFiles(t *testing.T) {
 	result, err = deployer.Activate(material, output)
 	require.NoError(t, err)
 	require.True(t, result.Changed)
-	require.Equal(t, []string{"keystore.p12", "keystore_creds", "key_creds"}, result.ChangedFiles)
-	require.Equal(t, "rotated", string(mustRead(t, filepath.Join(root, "keystore_creds"))))
-	require.Equal(t, "rotated", string(mustRead(t, filepath.Join(root, "key_creds"))))
+	require.Equal(t, []string{"keystore.p12", "keystore.password", "key.password"}, result.ChangedFiles)
+	require.Equal(t, "rotated", string(mustRead(t, filepath.Join(root, "keystore.password"))))
+	require.Equal(t, "rotated", string(mustRead(t, filepath.Join(root, "key.password"))))
 
 	output.PKCS12.PasswordFile = nil
 	output.PKCS12.KeyPasswordFile = nil
 	result, err = deployer.Activate(material, output)
 	require.NoError(t, err)
 	require.True(t, result.Changed)
-	require.NoFileExists(t, filepath.Join(root, "keystore_creds"))
-	require.NoFileExists(t, filepath.Join(root, "key_creds"))
+	require.NoFileExists(t, filepath.Join(root, "keystore.password"))
+	require.NoFileExists(t, filepath.Join(root, "key.password"))
 }
 
 func TestActivateRejectsCorruptPasswordFile(t *testing.T) {
@@ -195,7 +195,7 @@ func TestActivateRejectsCorruptPasswordFile(t *testing.T) {
 	output := identityOutput(root)
 	output.PKCS12 = &config.PKCS12{
 		Name: "keystore.p12", Mode: "0600", Password: "secret", Profile: config.PKCS12ProfileModern2023,
-		PasswordFile: &config.CredentialFile{Name: "keystore_creds", Mode: "0600"},
+		PasswordFile: &config.CredentialFile{Name: "keystore.password", Mode: "0600"},
 	}
 	material := pkcs12IdentityMaterial(t)
 	deployer := New()
@@ -203,7 +203,7 @@ func TestActivateRejectsCorruptPasswordFile(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, os.WriteFile(
-		filepath.Join(root, "current", "keystore_creds"), []byte("wrong"), 0o600,
+		filepath.Join(root, "current", "keystore.password"), []byte("wrong"), 0o600,
 	))
 	_, err = deployer.Activate(material, output)
 	require.ErrorContains(t, err, "content mismatch")

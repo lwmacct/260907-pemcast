@@ -195,25 +195,42 @@ func TestValidatePKCS12PasswordFilesApplyDefaults(t *testing.T) {
 	target.Type = bundle.TypeTLSClient
 	target.Output.PKCS12 = &PKCS12{
 		Password:        "secret",
-		PasswordFile:    &CredentialFile{Name: "keystore_creds"},
-		KeyPasswordFile: &CredentialFile{Name: "key_creds"},
+		PasswordFile:    &CredentialFile{},
+		KeyPasswordFile: &CredentialFile{},
 	}
 	cfg := singleSourceConfig(target)
 
 	require.NoError(t, cfg.Validate())
 	pkcs12 := cfg.Normalized().Agent.Targets[0].Output.PKCS12
+	require.Equal(t, "keystore.password", pkcs12.PasswordFile.Name)
 	require.Equal(t, FileMode("0600"), pkcs12.PasswordFile.Mode)
+	require.Equal(t, "key.password", pkcs12.KeyPasswordFile.Name)
 	require.Equal(t, FileMode("0600"), pkcs12.KeyPasswordFile.Mode)
 
 	derived := cfg.Normalized().Agent.Targets[0].Output.OrderedDerivedFiles()
 	require.Len(t, derived, 3)
 	require.Equal(t, "keystore.p12", derived[0].Name)
 	require.Equal(t, DerivedKindKeystore, derived[0].Kind)
-	require.Equal(t, "keystore_creds", derived[1].Name)
+	require.Equal(t, "keystore.password", derived[1].Name)
 	require.Equal(t, DerivedKindPasswordFile, derived[1].Kind)
 	require.Equal(t, "secret", derived[1].Password)
-	require.Equal(t, "key_creds", derived[2].Name)
+	require.Equal(t, "key.password", derived[2].Name)
 	require.Equal(t, DerivedKindPasswordFile, derived[2].Kind)
+}
+
+func TestValidatePKCS12PasswordFileDerivesFromStoreName(t *testing.T) {
+	target := validTarget("client", filepath.Join(t.TempDir(), "client"))
+	target.Type = bundle.TypeTLSClient
+	target.Output.PKCS12 = &PKCS12{
+		Name:         "my-store.p12",
+		Password:     "secret",
+		PasswordFile: &CredentialFile{},
+	}
+	cfg := singleSourceConfig(target)
+
+	require.NoError(t, cfg.Validate())
+	pkcs12 := cfg.Normalized().Agent.Targets[0].Output.PKCS12
+	require.Equal(t, "my-store.password", pkcs12.PasswordFile.Name)
 }
 
 func TestValidateRejectsPasswordFilesOnTrust(t *testing.T) {
@@ -223,7 +240,7 @@ func TestValidateRejectsPasswordFilesOnTrust(t *testing.T) {
 		bundle.RoleCACertificate: {Name: bundle.NameCABundle, Mode: FileMode("0644")},
 	}
 	target.Output.PKCS12 = &PKCS12{
-		PasswordFile: &CredentialFile{Name: "keystore_creds", Mode: FileMode("0600")},
+		PasswordFile: &CredentialFile{Name: "keystore.password", Mode: FileMode("0600")},
 	}
 	cfg := singleSourceConfig(target)
 

@@ -157,6 +157,9 @@ func (p PKCS12) normalized(bundleType string) PKCS12 {
 	}
 	if p.PasswordFile != nil {
 		passwordFile := *p.PasswordFile
+		if passwordFile.Name == "" {
+			passwordFile.Name = strings.TrimSuffix(p.Name, filepath.Ext(p.Name)) + ".password"
+		}
 		if passwordFile.Mode == "" {
 			passwordFile.Mode = FileMode("0600")
 		}
@@ -164,6 +167,9 @@ func (p PKCS12) normalized(bundleType string) PKCS12 {
 	}
 	if p.KeyPasswordFile != nil {
 		keyPasswordFile := *p.KeyPasswordFile
+		if keyPasswordFile.Name == "" {
+			keyPasswordFile.Name = "key.password"
+		}
 		if keyPasswordFile.Mode == "" {
 			keyPasswordFile.Mode = FileMode("0600")
 		}

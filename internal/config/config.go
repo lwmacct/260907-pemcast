@@ -426,8 +426,8 @@ func ExampleConfig() Config {
 					Mode:            FileMode("0640"),
 					Password:        "replace-with-a-strong-password",
 					Profile:         PKCS12ProfileModern2023,
-					PasswordFile:    &CredentialFile{Name: "keystore_creds", Mode: FileMode("0600")},
-					KeyPasswordFile: &CredentialFile{Name: "key_creds", Mode: FileMode("0600")},
+					PasswordFile:    &CredentialFile{Name: "keystore.password", Mode: FileMode("0640")},
+					KeyPasswordFile: &CredentialFile{Name: "key.password", Mode: FileMode("0640")},
 				},
 				CombinedPEM: &CombinedPEM{
 					Name: "identity.pem",
