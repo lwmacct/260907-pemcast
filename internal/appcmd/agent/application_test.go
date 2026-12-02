@@ -27,6 +27,9 @@ func dryRunConfig(t *testing.T) config.Config {
 	_root := t.TempDir()
 	for _i := range cfg.Agent.Targets {
 		cfg.Agent.Targets[_i].Output.Root = filepath.Join(_root, fmt.Sprintf("target-%d", _i))
+		// Group ownership is exercised by the deploy package tests. Keeping the
+		// example's representative group here would make chown fail on non-root CI.
+		cfg.Agent.Targets[_i].Output.Group = 0
 	}
 	return cfg
 }
