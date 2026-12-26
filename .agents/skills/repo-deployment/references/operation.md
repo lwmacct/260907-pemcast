@@ -469,6 +469,13 @@ Docker 容器:
 exec docker exec gateway nginx -s reload
 ```
 
+容器里的 nginx 若不是用默认路径的配置启动 (例如 `nginx -c /data/deploy/nginx/nginx.conf`), `nginx -t` 和 `nginx -s reload` 都必须带同一个 `-c`: 不带 `-c` 的 `-t` 校验的是镜像自带的默认配置, 永远通过, 与正在运行的配置无关. 部署脚本也要注意, `docker compose up -d` 不会因为 bind mount 的 conf 变化重建容器, 改完 conf 必须显式 reload:
+
+```bash
+docker exec gateway nginx -t -c /data/deploy/nginx/nginx.conf
+docker exec gateway nginx -s reload -c /data/deploy/nginx/nginx.conf
+```
+
 向 Docker 容器发送信号:
 
 ```bash
@@ -499,8 +506,8 @@ hook:
     - -c
     - |
       set -eu
-      docker exec gateway nginx -t
-      docker exec gateway nginx -s reload
+      docker exec gateway nginx -t -c /data/deploy/nginx/nginx.conf
+      docker exec gateway nginx -s reload -c /data/deploy/nginx/nginx.conf
 ```
 
 当 hook 出现分支逻辑, 需要复用, 或需要独立测试时, 再拆成可执行脚本. 无论内联还是脚本, 都必须保持幂等.
